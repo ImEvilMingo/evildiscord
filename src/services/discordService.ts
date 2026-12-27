@@ -961,6 +961,53 @@ export async function endCallDoc(callId: string, status: 'declined' | 'ended') {
   }
 }
 
+export async function sendCallRenegotiateOffer(params: {
+  callId: string;
+  senderId: string;
+  offer: SdpPayload;
+  seq: number;
+  screenSharerId?: string;
+}) {
+  const ref = doc(db, 'calls', params.callId);
+  try {
+    const payload: Record<string, unknown> = {
+      renegotiateBy: params.senderId,
+      renegotiateOffer: {
+        type: 'offer',
+        sdp: params.offer.sdp.slice(0, LIMITS.SDP_MAX),
+      },
+      renegotiateSeq: params.seq,
+      updatedAt: serverTimestamp(),
+    };
+    if (typeof params.screenSharerId === 'string') {
+      payload.screenSharerId = params.screenSharerId;
+    }
+    await updateDoc(ref, payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, ref.path);
+  }
+}
+
+export async function sendCallRenegotiateAnswer(params: {
+  callId: string;
+  answer: SdpPayload;
+  seq: number;
+}) {
+  const ref = doc(db, 'calls', params.callId);
+  try {
+    await updateDoc(ref, {
+      renegotiateAnswer: {
+        type: 'answer',
+        sdp: params.answer.sdp.slice(0, LIMITS.SDP_MAX),
+      },
+      renegotiateAnswerSeq: params.seq,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, ref.path);
+  }
+}
+
 export async function addCallIceCandidate(
   callId: string,
   side: 'callerCandidates' | 'calleeCandidates',

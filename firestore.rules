@@ -589,7 +589,7 @@ service cloud.firestore {
         && s.keys().hasAll(['type', 'sdp'])
         && s.keys().hasOnly(['type', 'sdp'])
         && s.type in ['offer', 'answer']
-        && s.sdp is string && s.sdp.size() >= 1 && s.sdp.size() <= 20000;
+        && s.sdp is string && s.sdp.size() >= 1 && s.sdp.size() <= 60000;
     }
 
     function isValidCall(d, callId) {
@@ -605,6 +605,12 @@ service cloud.firestore {
         && d.status in ['ringing', 'accepted', 'declined', 'ended']
         && isValidSdp(d.offer)
         && (!('answer' in d) || isValidSdp(d.answer))
+        && (!('renegotiateBy' in d) || (d.renegotiateBy is string && (d.renegotiateBy == '' || isValidId(d.renegotiateBy))))
+        && (!('renegotiateOffer' in d) || isValidSdp(d.renegotiateOffer))
+        && (!('renegotiateAnswer' in d) || isValidSdp(d.renegotiateAnswer))
+        && (!('renegotiateSeq' in d) || ((d.renegotiateSeq is int || d.renegotiateSeq is float) && d.renegotiateSeq >= 0 && d.renegotiateSeq <= 1000000))
+        && (!('renegotiateAnswerSeq' in d) || ((d.renegotiateAnswerSeq is int || d.renegotiateAnswerSeq is float) && d.renegotiateAnswerSeq >= 0 && d.renegotiateAnswerSeq <= 1000000))
+        && (!('screenSharerId' in d) || (d.screenSharerId is string && (d.screenSharerId == '' || isValidId(d.screenSharerId))))
         && d.createdAt is timestamp
         && d.updatedAt is timestamp;
     }
@@ -657,7 +663,13 @@ service cloud.firestore {
             && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'answer', 'updatedAt'])) ||
           // Action: Either participant declines or ends call
           (incoming().status in ['declined', 'ended']
-            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+          // Action: Either participant renegotiates media (screen share / ICE restart) on accepted call
+          (existing().status == 'accepted'
+            && incoming().status == 'accepted'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['renegotiateBy', 'renegotiateOffer', 'renegotiateAnswer', 'renegotiateSeq', 'renegotiateAnswerSeq', 'screenSharerId', 'updatedAt'])
+            && (!('renegotiateBy' in incoming().diff(existing()).affectedKeys()) || incoming().renegotiateBy == request.auth.uid)
+            && (!('screenSharerId' in incoming().diff(existing()).affectedKeys()) || incoming().screenSharerId == '' || incoming().screenSharerId == request.auth.uid))
         );
       allow delete: if isVerified()
         && isValidId(callId)

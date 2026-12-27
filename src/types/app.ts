@@ -29,7 +29,7 @@ export const LIMITS = {
   AUDIO_BASE64_MAX: 450000,
   AUDIO_DURATION_MAX: 60,
   AUDIO_RECORD_MAX_SEC: 30,
-  SDP_MAX: 20000,
+  SDP_MAX: 60000,
   ICE_CANDIDATE_MAX: 2000,
   ICE_SDPMID_MAX: 64,
 } as const;
@@ -190,6 +190,12 @@ export interface CallDoc {
   status: CallStatus;
   offer: SdpPayload;
   answer?: SdpPayload;
+  renegotiateBy?: string;
+  renegotiateOffer?: SdpPayload;
+  renegotiateAnswer?: SdpPayload;
+  renegotiateSeq?: number;
+  renegotiateAnswerSeq?: number;
+  screenSharerId?: string;
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
 }

@@ -73,6 +73,8 @@ import {
   respondFriendRequest,
   sanitizeUsername,
   saveAudioClip,
+  sendCallRenegotiateAnswer,
+  sendCallRenegotiateOffer,
   sendChannelMessage,
   sendDmMessage,
   sendFriendRequest,
@@ -101,6 +103,7 @@ import type {
 } from './types/app';
 
 const ICE_CONFIG: RTCConfiguration = {
+  iceCandidatePoolSize: 10,
   iceServers: [
     { urls: 'stun:stun.l.google.com:19302' },
     { urls: 'stun:stun1.l.google.com:19302' },
@@ -188,9 +191,21 @@ function EvilDiscordApp() {
   const [callMuted, setCallMuted] = useState(false);
   const [callDeafened, setCallDeafened] = useState(false);
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
+  const [remoteVideoStream, setRemoteVideoStream] = useState<MediaStream | null>(null);
+  const [localScreenStream, setLocalScreenStream] = useState<MediaStream | null>(null);
+  const [screenSharerId, setScreenSharerId] = useState<string>('');
 
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
+  const localScreenStreamRef = useRef<MediaStream | null>(null);
+  const remoteAudioStreamRef = useRef<MediaStream | null>(null);
+  const remoteVideoStreamRef = useRef<MediaStream | null>(null);
+  const screenSendersRef = useRef<RTCRtpSender[]>([]);
+  const renegotiateSeqRef = useRef<number>(0);
+  const handledRenegotiateSeqRef = useRef<number>(0);
+  const handledAnswerSeqRef = useRef<number>(0);
+  const disconnectRetryTimerRef = useRef<number | null>(null);
+  const lastIceRestartAtRef = useRef<number>(0);
   const activeCallRef = useRef<ActiveCallState | null>(null);
   const callUnsubsRef = useRef<Array<() => void>>([]);
   const handledCandidateIdsRef = useRef<Set<string>>(new Set());
@@ -547,6 +562,10 @@ function EvilDiscordApp() {
         window.clearTimeout(ringTimeoutRef.current);
         ringTimeoutRef.current = null;
       }
+      if (disconnectRetryTimerRef.current !== null) {
+        window.clearTimeout(disconnectRetryTimerRef.current);
+        disconnectRetryTimerRef.current = null;
+      }
       callUnsubsRef.current.forEach((u) => {
         try {
           u();
@@ -557,6 +576,11 @@ function EvilDiscordApp() {
       callUnsubsRef.current = [];
       handledCandidateIdsRef.current.clear();
       pendingIceRef.current = [];
+      screenSendersRef.current = [];
+      renegotiateSeqRef.current = 0;
+      handledRenegotiateSeqRef.current = 0;
+      handledAnswerSeqRef.current = 0;
+      lastIceRestartAtRef.current = 0;
 
       if (pcRef.current) {
         try {
@@ -571,12 +595,26 @@ function EvilDiscordApp() {
         pcRef.current = null;
       }
 
+      if (localScreenStreamRef.current) {
+        localScreenStreamRef.current.getTracks().forEach((t) => {
+          t.onended = null;
+          t.stop();
+        });
+        localScreenStreamRef.current = null;
+      }
+
       if (localStreamRef.current) {
         localStreamRef.current.getTracks().forEach((t) => t.stop());
         localStreamRef.current = null;
       }
 
+      remoteAudioStreamRef.current = null;
+      remoteVideoStreamRef.current = null;
+
       setRemoteStream(null);
+      setRemoteVideoStream(null);
+      setLocalScreenStream(null);
+      setScreenSharerId('');
       setActiveCall(null);
       setCallMuted(false);
       setCallDeafened(false);
@@ -1042,29 +1080,177 @@ function EvilDiscordApp() {
       return null;
     }
     try {
-      return await navigator.mediaDevices.getUserMedia({ audio: true });
+      return await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
     } catch {
-      return null;
+      try {
+        return await navigator.mediaDevices.getUserMedia({ audio: true });
+      } catch {
+        return null;
+      }
     }
   };
 
-  const attachRemoteTrack = (inbound: MediaStream, ev: RTCTrackEvent) => {
-    const incomingTracks = ev.streams[0]?.getTracks() ?? [];
-    if (ev.track && !inbound.getTracks().some((t) => t.id === ev.track.id)) {
-      inbound.addTrack(ev.track);
+  // Keep remote audio & video streams strictly separated so screen-sharing NEVER resets <audio>.srcObject
+  const attachRemoteTrack = (ev: RTCTrackEvent) => {
+    const incoming = [ev.track, ...(ev.streams[0]?.getTracks() ?? [])];
+    let addedAudio = false;
+    let addedVideo = false;
+
+    if (!remoteAudioStreamRef.current) {
+      remoteAudioStreamRef.current = new MediaStream();
     }
-    for (const track of incomingTracks) {
-      if (!inbound.getTracks().some((t) => t.id === track.id)) {
-        inbound.addTrack(track);
+    if (!remoteVideoStreamRef.current) {
+      remoteVideoStreamRef.current = new MediaStream();
+    }
+
+    const audioStream = remoteAudioStreamRef.current;
+    const videoStream = remoteVideoStreamRef.current;
+
+    for (const track of incoming) {
+      if (!track) continue;
+      if (track.kind === 'audio') {
+        if (!audioStream.getTracks().some((t) => t.id === track.id)) {
+          audioStream.addTrack(track);
+          addedAudio = true;
+        }
+      } else if (track.kind === 'video') {
+        if (!videoStream.getTracks().some((t) => t.id === track.id)) {
+          videoStream.addTrack(track);
+          addedVideo = true;
+          track.addEventListener('ended', () => {
+            videoStream.removeTrack(track);
+            const liveVideos = videoStream.getVideoTracks().filter((t) => t.readyState === 'live');
+            setRemoteVideoStream(liveVideos.length > 0 ? new MediaStream(liveVideos) : null);
+          });
+        }
       }
     }
-    setRemoteStream(new MediaStream(inbound.getTracks()));
+
+    if (addedAudio) {
+      setRemoteStream((prev) => prev || audioStream);
+    }
+    if (addedVideo) {
+      const liveVideos = videoStream.getVideoTracks().filter((t) => t.readyState === 'live');
+      setRemoteVideoStream(liveVideos.length > 0 ? new MediaStream(liveVideos) : null);
+    }
   };
+
+  const triggerRenegotiation = useCallback(
+    async (opts?: { iceRestart?: boolean; screenSharerId?: string }) => {
+      const pc = pcRef.current;
+      const current = activeCallRef.current;
+      const myUid = profile?.uid;
+      if (!pc || !current || !myUid) return;
+      if (pc.signalingState !== 'stable') return;
+
+      try {
+        const seq = Math.max(renegotiateSeqRef.current, handledRenegotiateSeqRef.current) + 1;
+        renegotiateSeqRef.current = seq;
+        if (opts?.iceRestart) {
+          lastIceRestartAtRef.current = Date.now();
+          if (typeof pc.restartIce === 'function') pc.restartIce();
+        }
+        const offer = await pc.createOffer(
+          opts?.iceRestart ? { iceRestart: true, offerToReceiveAudio: true } : { offerToReceiveAudio: true }
+        );
+        await pc.setLocalDescription(offer);
+        await sendCallRenegotiateOffer({
+          callId: current.callId,
+          senderId: myUid,
+          offer: { type: 'offer', sdp: offer.sdp || '' },
+          seq,
+          screenSharerId: opts?.screenSharerId,
+        });
+      } catch (err) {
+        console.error('Renegotiation error:', err);
+      }
+    },
+    [profile?.uid]
+  );
+
+  const handleRenegotiationSignal = useCallback(
+    async (pc: RTCPeerConnection, data: CallDoc, myUid: string) => {
+      // Sync remote screen sharer indicator cleanly
+      const nextSharer = data.screenSharerId ?? '';
+      setScreenSharerId(nextSharer);
+      if (!nextSharer) {
+        if (remoteVideoStreamRef.current) {
+          remoteVideoStreamRef.current.getTracks().forEach((t) => {
+            remoteVideoStreamRef.current?.removeTrack(t);
+          });
+        }
+        setRemoteVideoStream(null);
+      }
+
+      // Sync seq counter so future offers we send always beat previous ones
+      if (typeof data.renegotiateSeq === 'number' && data.renegotiateSeq > renegotiateSeqRef.current) {
+        renegotiateSeqRef.current = data.renegotiateSeq;
+      }
+
+      // Incoming renegotiation offer from peer
+      if (
+        data.renegotiateOffer &&
+        data.renegotiateBy &&
+        data.renegotiateBy !== myUid &&
+        typeof data.renegotiateSeq === 'number' &&
+        data.renegotiateSeq > handledRenegotiateSeqRef.current
+      ) {
+        handledRenegotiateSeqRef.current = data.renegotiateSeq;
+        try {
+          // Handle rare simultaneous offer glare politely (callee yields, caller keeps)
+          if (pc.signalingState !== 'stable') {
+            await pc.setLocalDescription({ type: 'rollback' } as RTCSessionDescriptionInit).catch(() => {});
+          }
+          await pc.setRemoteDescription(new RTCSessionDescription(data.renegotiateOffer));
+          await flushPendingIce(pc);
+          const answer = await pc.createAnswer();
+          await pc.setLocalDescription(answer);
+          await sendCallRenegotiateAnswer({
+            callId: data.id,
+            answer: { type: 'answer', sdp: answer.sdp || '' },
+            seq: data.renegotiateSeq,
+          });
+        } catch (err) {
+          console.error('Failed handling peer renegotiation offer:', err);
+        }
+        return;
+      }
+
+      // Incoming renegotiation answer to our own offer
+      if (
+        data.renegotiateAnswer &&
+        data.renegotiateBy === myUid &&
+        typeof data.renegotiateAnswerSeq === 'number' &&
+        data.renegotiateAnswerSeq === renegotiateSeqRef.current &&
+        data.renegotiateAnswerSeq > handledAnswerSeqRef.current &&
+        pc.signalingState === 'have-local-offer'
+      ) {
+        handledAnswerSeqRef.current = data.renegotiateAnswerSeq;
+        try {
+          await pc.setRemoteDescription(new RTCSessionDescription(data.renegotiateAnswer));
+          await flushPendingIce(pc);
+        } catch (err) {
+          console.error('Failed applying renegotiation answer:', err);
+        }
+      }
+    },
+    [flushPendingIce]
+  );
 
   const syncPeerState = (pc: RTCPeerConnection, hasMic: boolean) => {
     const cs = pc.connectionState;
     const ice = pc.iceConnectionState;
     if (cs === 'connected' || ice === 'connected' || ice === 'completed') {
+      if (disconnectRetryTimerRef.current !== null) {
+        window.clearTimeout(disconnectRetryTimerRef.current);
+        disconnectRetryTimerRef.current = null;
+      }
       setActiveCall((prev) =>
         prev
           ? {
@@ -1075,20 +1261,140 @@ function EvilDiscordApp() {
           : null
       );
     } else if (cs === 'failed' || ice === 'failed') {
+      if (disconnectRetryTimerRef.current !== null) {
+        window.clearTimeout(disconnectRetryTimerRef.current);
+        disconnectRetryTimerRef.current = null;
+      }
       setActiveCall((prev) =>
         prev && prev.connectionState !== 'calling'
           ? { ...prev, connectionState: 'failed' }
           : prev
       );
-      showToast('Call audio connection failed. Check network or try again.', 'err');
+      if (Date.now() - lastIceRestartAtRef.current > 8_000) {
+        void triggerRenegotiation({ iceRestart: true });
+      }
     } else if (cs === 'disconnected' || ice === 'disconnected') {
       setActiveCall((prev) =>
         prev && prev.connectionState === 'connected'
           ? { ...prev, connectionState: 'connecting' }
           : prev
       );
+      if (disconnectRetryTimerRef.current === null) {
+        disconnectRetryTimerRef.current = window.setTimeout(() => {
+          disconnectRetryTimerRef.current = null;
+          if (
+            pcRef.current === pc &&
+            (pc.iceConnectionState === 'disconnected' || pc.connectionState === 'disconnected') &&
+            Date.now() - lastIceRestartAtRef.current > 8_000
+          ) {
+            void triggerRenegotiation({ iceRestart: true });
+          }
+        }, 4_000);
+      }
     }
   };
+
+  const handleStopScreenShare = useCallback(
+    async (notifyPeer = true) => {
+      const pc = pcRef.current;
+      const stream = localScreenStreamRef.current;
+      localScreenStreamRef.current = null;
+      setLocalScreenStream(null);
+
+      if (stream) {
+        stream.getTracks().forEach((t) => {
+          t.onended = null;
+          t.stop();
+        });
+      }
+
+      if (pc && screenSendersRef.current.length > 0) {
+        for (const sender of screenSendersRef.current) {
+          try {
+            pc.removeTrack(sender);
+          } catch {
+            // Ignore if already removed
+          }
+        }
+        screenSendersRef.current = [];
+      }
+
+      if (notifyPeer && pc && activeCallRef.current && profile?.uid) {
+        setScreenSharerId((prev) => (prev === profile.uid ? '' : prev));
+        await triggerRenegotiation({ screenSharerId: '' });
+      }
+    },
+    [profile?.uid, triggerRenegotiation]
+  );
+
+  const handleToggleScreenShare = useCallback(async () => {
+    if (!profile || !activeCallRef.current || !pcRef.current) return;
+
+    if (localScreenStreamRef.current) {
+      await handleStopScreenShare(true);
+      showToast('Stopped sharing screen.');
+      return;
+    }
+
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.getDisplayMedia !== 'function') {
+      showToast('Screen sharing is not supported on this device/browser.', 'err');
+      return;
+    }
+
+    try {
+      let displayStream: MediaStream;
+      try {
+        displayStream = await navigator.mediaDevices.getDisplayMedia({
+          video: { frameRate: { ideal: 30, max: 60 } },
+          audio: true,
+        });
+      } catch {
+        displayStream = await navigator.mediaDevices.getDisplayMedia({ video: true });
+      }
+
+      const pc = pcRef.current;
+      if (!pc || !activeCallRef.current) {
+        displayStream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+
+      localScreenStreamRef.current = displayStream;
+      setLocalScreenStream(displayStream);
+      setScreenSharerId(profile.uid);
+
+      const addedSenders: RTCRtpSender[] = [];
+      for (const track of displayStream.getTracks()) {
+        const sender = pc.addTrack(track, displayStream);
+        addedSenders.push(sender);
+        if (track.kind === 'video') {
+          track.onended = () => {
+            void handleStopScreenShare(true);
+          };
+        }
+      }
+      screenSendersRef.current = addedSenders;
+
+      await triggerRenegotiation({ screenSharerId: profile.uid });
+      showToast('Sharing your screen!');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg && !msg.toLowerCase().includes('cancel') && !msg.toLowerCase().includes('denied') && !msg.toLowerCase().includes('permission')) {
+        showToast('Could not start screen sharing.', 'err');
+      }
+    }
+  }, [handleStopScreenShare, profile, showToast, triggerRenegotiation]);
+
+  const handleReconnectCallAudio = useCallback(() => {
+    if (!pcRef.current || !activeCallRef.current) return;
+    unlockAudio();
+    if (localStreamRef.current) {
+      localStreamRef.current.getAudioTracks().forEach((t) => {
+        t.enabled = !callMuted;
+      });
+    }
+    void triggerRenegotiation({ iceRestart: true });
+    showToast('Reconnecting call audio...');
+  }, [callMuted, showToast, triggerRenegotiation]);
 
   const handleStartCall = async (peer: UserProfile) => {
     if (!profile) return;
@@ -1115,8 +1421,9 @@ function EvilDiscordApp() {
 
     const pc = new RTCPeerConnection(ICE_CONFIG);
     pcRef.current = pc;
-    const inbound = new MediaStream();
-    pc.ontrack = (ev) => attachRemoteTrack(inbound, ev);
+    remoteAudioStreamRef.current = new MediaStream();
+    remoteVideoStreamRef.current = new MediaStream();
+    pc.ontrack = (ev) => attachRemoteTrack(ev);
     if (localStream) {
       localStream.getTracks().forEach((t) => pc.addTrack(t, localStream));
     } else {
@@ -1205,6 +1512,10 @@ function EvilDiscordApp() {
             } catch {
               showToast('Could not establish voice connection.', 'err');
             }
+            return;
+          }
+          if (data.status === 'accepted' && pc.currentRemoteDescription) {
+            await handleRenegotiationSignal(pc, data, profile.uid);
           }
         },
         (err) => {
@@ -1214,7 +1525,7 @@ function EvilDiscordApp() {
       );
 
       const unsubIce = onSnapshot(
-        query(collection(db, 'calls', callId, 'calleeCandidates'), limit(100)),
+        query(collection(db, 'calls', callId, 'calleeCandidates'), limit(200)),
         (snap) => {
           snap.docChanges().forEach((change) => {
             if (change.type !== 'added') return;
@@ -1267,8 +1578,9 @@ function EvilDiscordApp() {
 
     const pc = new RTCPeerConnection(ICE_CONFIG);
     pcRef.current = pc;
-    const inbound = new MediaStream();
-    pc.ontrack = (ev) => attachRemoteTrack(inbound, ev);
+    remoteAudioStreamRef.current = new MediaStream();
+    remoteVideoStreamRef.current = new MediaStream();
+    pc.ontrack = (ev) => attachRemoteTrack(ev);
     if (localStream) {
       localStream.getTracks().forEach((t) => pc.addTrack(t, localStream));
     } else {
@@ -1293,10 +1605,9 @@ function EvilDiscordApp() {
     });
 
     try {
-      // Subscribe to call updates & caller ICE immediately so no early candidates are missed
       const unsubCall = onSnapshot(
         doc(db, 'calls', call.id),
-        (snap) => {
+        async (snap) => {
           if (!snap.exists()) {
             cleanupLocalCall({ playEnd: true });
             return;
@@ -1304,6 +1615,10 @@ function EvilDiscordApp() {
           const data = snap.data() as CallDoc;
           if (data.status === 'ended' || data.status === 'declined') {
             cleanupLocalCall({ playEnd: true, deleteCallAfterMs: call.id });
+            return;
+          }
+          if (data.status === 'accepted' && pc.currentRemoteDescription) {
+            await handleRenegotiationSignal(pc, data, profile.uid);
           }
         },
         (err) => {
@@ -1313,7 +1628,7 @@ function EvilDiscordApp() {
       );
 
       const unsubIce = onSnapshot(
-        query(collection(db, 'calls', call.id, 'callerCandidates'), limit(100)),
+        query(collection(db, 'calls', call.id, 'callerCandidates'), limit(200)),
         (snap) => {
           snap.docChanges().forEach((change) => {
             if (change.type !== 'added') return;
@@ -2059,8 +2374,18 @@ function EvilDiscordApp() {
           muted={callMuted}
           deafened={callDeafened}
           remoteStream={remoteStream}
+          remoteVideoStream={remoteVideoStream}
+          localScreenStream={localScreenStream}
+          isScreenSharing={Boolean(localScreenStream)}
+          screenSharerName={
+            screenSharerId
+              ? profilesMap[screenSharerId]?.displayName || activeCall.peerName
+              : null
+          }
           onToggleMute={handleToggleCallMute}
           onToggleDeafen={() => setCallDeafened((v) => !v)}
+          onToggleScreenShare={() => void handleToggleScreenShare()}
+          onReconnectAudio={handleReconnectCallAudio}
           onHangUp={() => void handleHangUpCall()}
         />
       )}

@@ -1,0 +1,229 @@
+name: Build Android APK
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-apk:
+    name: Build EVIL discord APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Set up Java (JDK 21)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install web dependencies
+        run: npm install --legacy-peer-deps
+
+      - name: Build production web app
+        run: npm run build
+
+      - name: Install Capacitor Android tooling
+        run: npm install --no-save --legacy-peer-deps @capacitor/core @capacitor/cli @capacitor/android
+
+      - name: Initialize or sync Capacitor Android project
+        run: |
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+          npx cap sync android
+
+      - name: Generate Android launcher icons from uploaded icon
+        run: |
+          pip install --quiet pillow
+          python3 - <<'PY'
+          import os
+          from PIL import Image, ImageDraw
+
+          src_path = "public/assets/aistudio/253_Sem_T_tulo_20261227003414_8af8130a.png"
+          res_dir = "android/app/src/main/res"
+          img = Image.open(src_path).convert("RGBA")
+          bg_color = img.getpixel((2, 2))
+          bg_hex = "#{:02X}{:02X}{:02X}".format(bg_color[0], bg_color[1], bg_color[2])
+
+          densities = {
+              "mipmap-mdpi": (48, 108),
+              "mipmap-hdpi": (72, 162),
+              "mipmap-xhdpi": (96, 216),
+              "mipmap-xxhdpi": (144, 324),
+              "mipmap-xxxhdpi": (192, 432),
+          }
+
+          for folder, (legacy_size, fg_size) in densities.items():
+              out_dir = os.path.join(res_dir, folder)
+              os.makedirs(out_dir, exist_ok=True)
+
+              # Standard square icon
+              legacy = img.resize((legacy_size, legacy_size), Image.Resampling.LANCZOS)
+              legacy.save(os.path.join(out_dir, "ic_launcher.png"), "PNG")
+
+              # Round icon
+              mask = Image.new("L", (legacy_size, legacy_size), 0)
+              draw = ImageDraw.Draw(mask)
+              draw.ellipse((0, 0, legacy_size - 1, legacy_size - 1), fill=255)
+              round_icon = Image.new("RGBA", (legacy_size, legacy_size), (0, 0, 0, 0))
+              round_icon.paste(legacy, (0, 0), mask)
+              round_icon.save(os.path.join(out_dir, "ic_launcher_round.png"), "PNG")
+
+              # Adaptive foreground with safe-zone padding
+              canvas = Image.new("RGBA", (fg_size, fg_size), (0, 0, 0, 0))
+              inner = int(fg_size * 0.68)
+              resized = img.resize((inner, inner), Image.Resampling.LANCZOS)
+              offset = (fg_size - inner) // 2
+              canvas.paste(resized, (offset, offset), resized)
+              canvas.save(os.path.join(out_dir, "ic_launcher_foreground.png"), "PNG")
+
+          bg_xml_path = os.path.join(res_dir, "values", "ic_launcher_background.xml")
+          os.makedirs(os.path.dirname(bg_xml_path), exist_ok=True)
+          with open(bg_xml_path, "w", encoding="utf-8") as f:
+              f.write(
+                  f'<?xml version="1.0" encoding="utf-8"?>\n'
+                  f'<resources>\n'
+                  f'    <color name="ic_launcher_background">{bg_hex}</color>\n'
+                  f'</resources>\n'
+              )
+          print(f"Generated Android icons with background {bg_hex}")
+          PY
+
+      - name: Configure Android permissions & WebRTC microphone support
+        run: |
+          python3 - <<'PY'
+          import os, glob
+
+          manifest_path = "android/app/src/main/AndroidManifest.xml"
+          with open(manifest_path, "r", encoding="utf-8") as f:
+              manifest = f.read()
+
+          permissions = [
+              "android.permission.INTERNET",
+              "android.permission.ACCESS_NETWORK_STATE",
+              "android.permission.RECORD_AUDIO",
+              "android.permission.MODIFY_AUDIO_SETTINGS",
+              "android.permission.CAMERA",
+              "android.permission.POST_NOTIFICATIONS",
+              "android.permission.VIBRATE",
+              "android.permission.WAKE_LOCK",
+              "android.permission.FOREGROUND_SERVICE",
+              "android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION",
+          ]
+
+          to_add = [
+              f'    <uses-permission android:name="{p}" />'
+              for p in permissions
+              if p not in manifest
+          ]
+          if to_add:
+              marker = "</manifest>"
+              manifest = manifest.replace(marker, "\n" + "\n".join(to_add) + "\n" + marker, 1)
+              with open(manifest_path, "w", encoding="utf-8") as f:
+                  f.write(manifest)
+          print("Updated AndroidManifest.xml")
+
+          # Patch MainActivity.java so WebRTC audio/mic works while preserving Capacitor file uploads (pfp/ringtone)
+          java_files = glob.glob("android/app/src/main/java/**/MainActivity.java", recursive=True)
+          if java_files:
+              main_path = java_files[0]
+              with open(main_path, "r", encoding="utf-8") as f:
+                  src = f.read()
+              pkg_line = next((line for line in src.splitlines() if line.startswith("package ")), "package com.evildiscord.app;")
+              patched = "\n".join([
+                  pkg_line,
+                  "",
+                  "import android.Manifest;",
+                  "import android.content.pm.PackageManager;",
+                  "import android.os.Build;",
+                  "import android.os.Bundle;",
+                  "import android.webkit.PermissionRequest;",
+                  "import android.webkit.WebSettings;",
+                  "import android.webkit.WebView;",
+                  "import androidx.core.app.ActivityCompat;",
+                  "import androidx.core.content.ContextCompat;",
+                  "import com.getcapacitor.BridgeActivity;",
+                  "import com.getcapacitor.BridgeWebChromeClient;",
+                  "import java.util.ArrayList;",
+                  "import java.util.List;",
+                  "",
+                  "public class MainActivity extends BridgeActivity {",
+                  "    private static final int PERM_REQUEST_CODE = 4242;",
+                  "",
+                  "    @Override",
+                  "    protected void onCreate(Bundle savedInstanceState) {",
+                  "        super.onCreate(savedInstanceState);",
+                  "        requestAppPermissions();",
+                  "    }",
+                  "",
+                  "    @Override",
+                  "    public void onStart() {",
+                  "        super.onStart();",
+                  "        if (getBridge() != null && getBridge().getWebView() != null) {",
+                  "            WebView webView = getBridge().getWebView();",
+                  "            WebSettings settings = webView.getSettings();",
+                  "            settings.setMediaPlaybackRequiresUserGesture(false);",
+                  "            webView.setWebChromeClient(new BridgeWebChromeClient(getBridge()) {",
+                  "                @Override",
+                  "                public void onPermissionRequest(final PermissionRequest request) {",
+                  "                    runOnUiThread(() -> request.grant(request.getResources()));",
+                  "                }",
+                  "            });",
+                  "        }",
+                  "    }",
+                  "",
+                  "    private void requestAppPermissions() {",
+                  "        List<String> needed = new ArrayList<>();",
+                  "        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {",
+                  "            needed.add(Manifest.permission.RECORD_AUDIO);",
+                  "        }",
+                  "        if (Build.VERSION.SDK_INT >= 33 &&",
+                  "            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {",
+                  "            needed.add(Manifest.permission.POST_NOTIFICATIONS);",
+                  "        }",
+                  "        if (!needed.isEmpty()) {",
+                  "            ActivityCompat.requestPermissions(this, needed.toArray(new String[0]), PERM_REQUEST_CODE);",
+                  "        }",
+                  "    }",
+                  "}",
+                  "",
+              ])
+              with open(main_path, "w", encoding="utf-8") as f:
+                  f.write(patched)
+              print(f"Patched {main_path}")
+          PY
+
+      - name: Build Debug APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: EVIL-discord-android-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 30

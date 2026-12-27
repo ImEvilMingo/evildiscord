@@ -1,7 +1,7 @@
 import type { ServerIconKey, UserStatus } from '../types/app';
 
 export const BRAND_IMAGES = {
-  mark: '/src/assets/images/evil_discord_mark_1798162873871.jpg',
+  mark: '/assets/aistudio/253_Sem_T_tulo_20261227003414_8af8130a.png',
   signinBackdrop: '/src/assets/images/evil_signin_backdrop_1798162872961.jpg',
   syndicate: '/src/assets/images/server_syndicate_1798162874054.jpg',
   vault: '/src/assets/images/server_vault_1798162873814.jpg',

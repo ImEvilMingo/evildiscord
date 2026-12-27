@@ -20,7 +20,7 @@ export function SignInScreen({ onSignIn, error }: SignInScreenProps) {
   };
 
   return (
-    <div className="relative flex h-screen w-screen overflow-hidden bg-[#100e11] text-[#f4f1f4]">
+    <div className="relative flex h-[100dvh] w-full overflow-hidden bg-[#100e11] text-[#f4f1f4]">
       <img
         src={BRAND_IMAGES.signinBackdrop}
         alt=""
