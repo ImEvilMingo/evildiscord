@@ -222,7 +222,7 @@ export interface AudioClipDoc {
   createdAt?: Timestamp | null;
 }
 
-export type NotificationKind = 'dm' | 'friend' | 'mention' | 'call';
+export type NotificationKind = 'dm' | 'friend' | 'mention' | 'call' | 'bot' | 'test';
 
 export interface AppNotification {
   id: string;
@@ -233,6 +233,7 @@ export interface AppNotification {
   read: boolean;
   target?:
     | { kind: 'friends' }
+    | { kind: 'bot' }
     | { kind: 'dm'; dmId: string; peerId: string }
     | { kind: 'server'; serverId: string; channelId: string }
     | { kind: 'call'; callId: string };
@@ -240,6 +241,7 @@ export interface AppNotification {
 
 export type ActiveView =
   | { kind: 'friends' }
+  | { kind: 'bot' }
   | { kind: 'profile'; userId: string }
   | { kind: 'dm'; dmId: string; peerId: string }
   | { kind: 'server'; serverId: string; channelId: string };

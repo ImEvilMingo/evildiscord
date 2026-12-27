@@ -1,4 +1,13 @@
-import { onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth';
+import {
+  createUserWithEmailAndPassword,
+  getRedirectResult,
+  onAuthStateChanged,
+  sendEmailVerification,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  signInWithRedirect,
+  signOut,
+} from 'firebase/auth';
 import {
   collection,
   doc,
@@ -11,6 +20,7 @@ import {
   where,
 } from 'firebase/firestore';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { BotChatView } from './components/BotChatView';
 import { ActiveCallOverlay, IncomingCallModal } from './components/CallOverlay';
 import { ChannelSidebar } from './components/ChannelSidebar';
 import { ChatView } from './components/ChatView';
@@ -31,7 +41,17 @@ import { ProfilePage } from './components/ProfilePage';
 import { ServerRail } from './components/ServerRail';
 import { SignInScreen } from './components/SignInScreen';
 import { VoiceRoomView } from './components/VoiceRoomView';
-import { auth, db, formatFriendlyError, googleProvider, handleFirestoreError, OperationType } from './lib/firebase';
+import {
+  auth,
+  db,
+  formatFriendlyAuthError,
+  formatFriendlyError,
+  googleProvider,
+  handleFirestoreError,
+  isCapacitorNative,
+  OperationType,
+} from './lib/firebase';
+import { formatStyledAnnouncement, loadBotPrefs } from './lib/botPersona';
 import {
   type BrowserNotificationState,
   formatDuration,
@@ -262,12 +282,13 @@ function EvilDiscordApp() {
       forceDesktop?: boolean;
       onClick?: () => void;
     }) => {
+      const styled = formatStyledAnnouncement(opts.kind, opts.title, opts.body, loadBotPrefs());
       const id = `ntf_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
       const entry: AppNotification = {
         id,
         kind: opts.kind,
-        title: opts.title,
-        body: opts.body,
+        title: styled.title,
+        body: styled.body,
         createdAtMs: Date.now(),
         read: false,
         target: opts.target,
@@ -279,15 +300,17 @@ function EvilDiscordApp() {
       }, 6500);
 
       if (soundsEnabledRef.current && opts.kind !== 'call') {
-        playNotificationChime(opts.kind);
+        playNotificationChime(opts.kind === 'test' || opts.kind === 'bot' ? 'mention' : opts.kind);
       }
 
-      if (opts.forceDesktop || document.hidden || opts.kind === 'friend' || opts.kind === 'call') {
+      if (opts.forceDesktop || document.hidden || opts.kind === 'friend' || opts.kind === 'call' || opts.kind === 'test') {
         showBrowserNotification({
-          title: opts.title,
-          body: opts.body,
+          kind: opts.kind,
+          title: styled.title,
+          body: styled.body,
           tag: opts.tag || opts.kind,
           requireInteraction: opts.requireInteraction,
+          skipStyleWrap: true,
           onClick: opts.onClick,
         });
       }
@@ -385,8 +408,11 @@ function EvilDiscordApp() {
     void refreshAllServers();
   }, [isAppOwner, refreshAllServers]);
 
-  // --- Auth state ---
+  // --- Auth state (+ redirect result handling on mobile browsers) ---
   useEffect(() => {
+    void getRedirectResult(auth).catch((err) => {
+      setAuthError(formatFriendlyAuthError(err));
+    });
     const unsub = onAuthStateChanged(auth, async (user) => {
       if (!user) {
         setProfile(null);
@@ -399,7 +425,7 @@ function EvilDiscordApp() {
         setProfilesMap((prev) => ({ ...prev, [ensured.uid]: ensured }));
         setAuthError(null);
       } catch (err) {
-        setAuthError(err instanceof Error ? err.message : 'Failed to initialize account.');
+        setAuthError(formatFriendlyError(err, 'Failed to initialize account.'));
       } finally {
         setAuthReady(true);
       }
@@ -970,9 +996,51 @@ function EvilDiscordApp() {
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Sign-in was canceled or blocked.');
+      const code = (err as { code?: string })?.code || '';
+      if (
+        !isCapacitorNative() &&
+        (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment')
+      ) {
+        try {
+          await signInWithRedirect(auth, googleProvider);
+          return;
+        } catch (redirErr) {
+          setAuthError(formatFriendlyAuthError(redirErr));
+          return;
+        }
+      }
+      setAuthError(formatFriendlyAuthError(err));
     }
   };
+
+  const handleEmailAuth = async (mode: 'signin' | 'signup', email: string, password: string) => {
+    setAuthError(null);
+    try {
+      if (mode === 'signup') {
+        const cred = await createUserWithEmailAndPassword(auth, email, password);
+        await sendEmailVerification(cred.user).catch(() => {});
+        showToast('Account created! Check your email to verify.');
+      } else {
+        await signInWithEmailAndPassword(auth, email, password);
+      }
+    } catch (err) {
+      setAuthError(formatFriendlyAuthError(err));
+    }
+  };
+
+  const handleTestNotification = useCallback(() => {
+    pushNotification({
+      kind: 'test',
+      title: 'Evil Discord',
+      body: 'Test alert delivered!',
+      target: { kind: 'bot' },
+      tag: 'evil_test',
+      forceDesktop: true,
+    });
+    if (notifPermission !== 'granted') {
+      showToast('In-app alert sent! Enable OS alerts in Settings for background pop-ups.');
+    }
+  }, [notifPermission, pushNotification, showToast]);
 
   const handleStartDm = async (peer: UserProfile) => {
     if (!profile) return;
@@ -1802,7 +1870,13 @@ function EvilDiscordApp() {
   }
 
   if (!profile) {
-    return <SignInScreen onSignIn={handleSignIn} error={authError} />;
+    return (
+      <SignInScreen
+        onSignIn={handleSignIn}
+        onEmailAuth={handleEmailAuth}
+        error={authError}
+      />
+    );
   }
 
   const dmPeer = activeView.kind === 'dm' ? profilesMap[activeView.peerId] || null : null;
@@ -1819,6 +1893,8 @@ function EvilDiscordApp() {
     if (!n.target) return;
     if (n.target.kind === 'friends') {
       setActiveView({ kind: 'friends' });
+    } else if (n.target.kind === 'bot') {
+      setActiveView({ kind: 'bot' });
     } else if (n.target.kind === 'dm') {
       setActiveView({ kind: 'dm', dmId: n.target.dmId, peerId: n.target.peerId });
     } else if (n.target.kind === 'server') {
@@ -1882,6 +1958,10 @@ function EvilDiscordApp() {
           deafened={deafened}
           onSelectFriends={() => {
             setActiveView({ kind: 'friends' });
+            setMobileDrawerOpen(false);
+          }}
+          onSelectBot={() => {
+            setActiveView({ kind: 'bot' });
             setMobileDrawerOpen(false);
           }}
           onSelectDm={(dmId, peerId) => {
@@ -1948,7 +2028,53 @@ function EvilDiscordApp() {
       </div>
 
       {/* Main Content Area */}
-      <main className="flex h-full flex-1 min-w-0">
+      <main className="flex h-full flex-1 min-w-0 flex-col">
+        {auth.currentUser && !auth.currentUser.emailVerified && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/35 bg-amber-950/75 px-3 py-2 text-xs text-amber-100">
+            <span>
+              Verify your email (<strong>{auth.currentUser.email}</strong>) to unlock sending messages, calls, and friend requests.
+            </span>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={async () => {
+                  if (!auth.currentUser) return;
+                  try {
+                    await sendEmailVerification(auth.currentUser);
+                    showToast('Verification email sent!');
+                  } catch (err) {
+                    showToast(formatFriendlyAuthError(err), 'err');
+                  }
+                }}
+                className="rounded-md bg-amber-500/25 border border-amber-400/40 px-2.5 py-1 text-[11px] font-semibold text-amber-100 hover:bg-amber-500/35 cursor-pointer"
+              >
+                Resend
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  if (!auth.currentUser) return;
+                  try {
+                    await auth.currentUser.reload();
+                    await auth.currentUser.getIdToken(true);
+                    if (auth.currentUser.emailVerified) {
+                      setPresenceNow(Date.now());
+                      showToast('Email verified! You are all set.');
+                    } else {
+                      showToast('Not verified yet — click the link in your email first.', 'err');
+                    }
+                  } catch (err) {
+                    showToast(formatFriendlyAuthError(err), 'err');
+                  }
+                }}
+                className="rounded-md bg-emerald-600/80 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-500 cursor-pointer"
+              >
+                I Verified
+              </button>
+            </div>
+          </div>
+        )}
+        <div className="flex min-h-0 flex-1 min-w-0">
         {activeView.kind === 'friends' && (
           <FriendsView
             currentUser={profile}
@@ -1985,6 +2111,15 @@ function EvilDiscordApp() {
               });
             }}
             onToast={showToast}
+            onOpenMobileMenu={() => setMobileDrawerOpen(true)}
+            notificationSlot={notificationBellNode}
+          />
+        )}
+
+        {activeView.kind === 'bot' && (
+          <BotChatView
+            currentUser={profile}
+            onTriggerTestNotification={handleTestNotification}
             onOpenMobileMenu={() => setMobileDrawerOpen(true)}
             notificationSlot={notificationBellNode}
           />
@@ -2118,6 +2253,7 @@ function EvilDiscordApp() {
             onCopyText={(t) => void handleCopyText(t)}
             onAuthorClick={(id) => void openProfileCardById(id)}
             onOpenMobileMenu={() => setMobileDrawerOpen(true)}
+            onBotTestNotification={handleTestNotification}
             notificationSlot={notificationBellNode}
           />
         )}
@@ -2206,6 +2342,7 @@ function EvilDiscordApp() {
               onCopyText={(t) => void handleCopyText(t)}
               onAuthorClick={(id) => void openProfileCardById(id)}
               onOpenMobileMenu={() => setMobileDrawerOpen(true)}
+              onBotTestNotification={handleTestNotification}
               notificationSlot={notificationBellNode}
             />
             {membersOpen && (
@@ -2224,6 +2361,7 @@ function EvilDiscordApp() {
             Loading server channels...
           </div>
         )}
+        </div>
       </main>
 
       {/* Modals */}
@@ -2279,6 +2417,7 @@ function EvilDiscordApp() {
           soundsEnabled={soundsEnabled}
           notificationPermission={notifPermission}
           onRequestNotifications={handleRequestNotifications}
+          onTestNotification={handleTestNotification}
           onToggleSounds={() => setSoundsEnabled((v) => !v)}
           onSave={async (data) => {
             await updateUserProfile(profile.uid, data);

@@ -78,9 +78,57 @@ export function formatFriendlyError(error: unknown, fallback = 'Something went w
     // Not a JSON-wrapped error
   }
   if (raw.toLowerCase().includes('missing or insufficient permissions')) {
-    return 'Permission denied. Make sure you are signed in with a verified Google account.';
+    return 'Permission denied. Make sure you are signed in with a verified account.';
   }
   return raw.slice(0, 180);
+}
+
+export function isCapacitorNative(): boolean {
+  if (typeof window === 'undefined') return false;
+  const w = window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } };
+  if (typeof w.Capacitor?.isNativePlatform === 'function' && w.Capacitor.isNativePlatform()) {
+    return true;
+  }
+  const ua = navigator.userAgent || '';
+  return /; wv\)/i.test(ua) || (window.location.hostname === 'localhost' && /Android/i.test(ua));
+}
+
+export function formatFriendlyAuthError(error: unknown): string {
+  const code = (error as { code?: string })?.code || '';
+  const msg = error instanceof Error ? error.message : String(error || '');
+
+  if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+    return 'Sign-in was canceled before finishing.';
+  }
+  if (code === 'auth/unauthorized-domain') {
+    return `This domain (${window.location.hostname}) is not authorized in Firebase Auth yet. Add "${window.location.hostname}" under Firebase Console → Authentication → Settings → Authorized domains, or sign in via the web link.`;
+  }
+  if (
+    code === 'auth/popup-blocked' ||
+    code === 'auth/operation-not-supported-in-this-environment' ||
+    msg.includes('disallowed_useragent')
+  ) {
+    return 'Google Sign-In popups are blocked inside this app WebView. Use Email & Password below, or open EVIL discord in Chrome to use Google Sign-In.';
+  }
+  if (code === 'auth/operation-not-allowed') {
+    return 'Email & Password sign-in is not enabled yet in Firebase Console (Authentication → Sign-in method → Email/Password).';
+  }
+  if (code === 'auth/invalid-credential' || code === 'auth/wrong-password' || code === 'auth/user-not-found') {
+    return 'Incorrect email or password. Double-check your details or create an account.';
+  }
+  if (code === 'auth/email-already-in-use') {
+    return 'An account with this email already exists. Try signing in instead.';
+  }
+  if (code === 'auth/weak-password') {
+    return 'Password is too weak. Please use at least 6 characters.';
+  }
+  if (code === 'auth/invalid-email') {
+    return 'Please enter a valid email address.';
+  }
+  if (code === 'auth/too-many-requests') {
+    return 'Too many attempts. Please wait a minute and try again.';
+  }
+  return msg || 'Sign-in failed. Please try again.';
 }
 
 async function testConnection() {

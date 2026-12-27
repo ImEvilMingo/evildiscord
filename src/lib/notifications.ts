@@ -1,6 +1,9 @@
-import markImg from '@/src/assets/images/evil_discord_mark_1798162873871.jpg';
+import type { NotificationKind } from '../types/app';
+import { formatStyledAnnouncement, loadBotPrefs } from './botPersona';
 
 export type BrowserNotificationState = NotificationPermission | 'unsupported';
+
+const NOTIFICATION_ICON = '/assets/icons/icon-192.png';
 
 export function getNotificationPermission(): BrowserNotificationState {
   if (typeof window === 'undefined' || !('Notification' in window)) {
@@ -22,28 +25,75 @@ export async function requestNotificationPermission(): Promise<BrowserNotificati
 }
 
 interface DesktopNotificationOptions {
+  kind?: NotificationKind;
   title: string;
   body: string;
   tag?: string;
   requireInteraction?: boolean;
+  skipStyleWrap?: boolean;
   onClick?: () => void;
 }
 
 export function showBrowserNotification({
+  kind = 'bot',
   title,
   body,
   tag,
   requireInteraction = false,
+  skipStyleWrap = false,
   onClick,
 }: DesktopNotificationOptions): Notification | null {
   if (typeof window === 'undefined' || !('Notification' in window)) return null;
   if (Notification.permission !== 'granted') return null;
 
+  const styled = skipStyleWrap
+    ? { title, body, vibrate: loadBotPrefs().style === 'evil' ? [220, 70, 220] : [120, 60, 120] }
+    : formatStyledAnnouncement(kind, title, body, loadBotPrefs());
+
+  // Prefer Service Worker showNotification so installed PWAs and background mobile tabs display real OS alerts
+  if ('serviceWorker' in navigator) {
+    void navigator.serviceWorker.getRegistration().then((reg) => {
+      if (reg && typeof reg.showNotification === 'function') {
+        const swOptions: NotificationOptions & { vibrate?: number[]; renotify?: boolean } = {
+          body: styled.body,
+          tag,
+          icon: NOTIFICATION_ICON,
+          badge: NOTIFICATION_ICON,
+          requireInteraction,
+          renotify: Boolean(tag),
+          vibrate: styled.vibrate,
+        };
+        void reg.showNotification(styled.title, swOptions).catch(() => {});
+      } else {
+        try {
+          const fallback = new Notification(styled.title, {
+            body: styled.body,
+            tag,
+            icon: NOTIFICATION_ICON,
+            requireInteraction,
+          });
+          fallback.onclick = () => {
+            try {
+              window.focus();
+            } catch {
+              // Restricted inside iframe
+            }
+            onClick?.();
+            fallback.close();
+          };
+        } catch {
+          // Ignore notification errors
+        }
+      }
+    });
+    return null;
+  }
+
   try {
-    const notification = new Notification(title, {
-      body,
+    const notification = new Notification(styled.title, {
+      body: styled.body,
       tag,
-      icon: markImg,
+      icon: NOTIFICATION_ICON,
       requireInteraction,
     });
     notification.onclick = () => {

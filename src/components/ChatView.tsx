@@ -16,6 +16,12 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import {
+  BOT_IDENTITY,
+  type BotMessage,
+  generateBotReply,
+  STYLE_META,
+} from '../lib/botPersona';
 import { QUICK_EMOJIS } from '../lib/constants';
 import { formatDuration } from '../lib/notifications';
 import { formatLastSeen, getEffectiveStatus } from '../lib/presence';
@@ -58,6 +64,7 @@ interface ChatViewProps {
   ) => Promise<void>;
   activeCallPeerId?: string | null;
   onOpenMobileMenu?: () => void;
+  onBotTestNotification?: () => void;
   notificationSlot?: React.ReactNode;
 }
 
@@ -112,6 +119,7 @@ export function ChatView({
   onSendVoiceMessage,
   activeCallPeerId,
   onOpenMobileMenu,
+  onBotTestNotification,
   notificationSlot,
 }: ChatViewProps) {
   const [input, setInput] = useState('');
@@ -129,6 +137,7 @@ export function ChatView({
   const [recordLevel, setRecordLevel] = useState(0);
   const [recordError, setRecordError] = useState<string | null>(null);
   const [uploadingVoice, setUploadingVoice] = useState(false);
+  const [ephemeralBotMsgs, setEphemeralBotMsgs] = useState<BotMessage[]>([]);
 
   const endRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -345,6 +354,27 @@ export function ChatView({
       setInput('');
       setReplyTo(null);
       inputRef.current?.focus();
+
+      // Trigger Evil Discord BOT ephemeral reply on commands or "hamburger" easter egg
+      const lower = trimmed.toLowerCase();
+      const isBotTrigger =
+        /^!(help|style|mood|gender|test|roast|compliment|praise|coin|flip|roll|8ball|ping|status|hamburger|burger)\b/.test(lower) ||
+        /^\/(help|style|gender|test|roast|compliment|coin|roll|8ball|ping|burger)\b/.test(lower) ||
+        lower.includes('hamburger');
+      if (isBotTrigger) {
+        const senderName = profilesMap[currentUid]?.displayName || 'member';
+        const res = generateBotReply(trimmed, senderName);
+        if (res.triggerTestNotification) onBotTestNotification?.();
+        setEphemeralBotMsgs((prev) => [
+          ...prev.slice(-3),
+          {
+            id: `ebot_${Date.now()}`,
+            from: 'bot',
+            text: res.reply,
+            createdAtMs: Date.now(),
+          },
+        ]);
+      }
     } finally {
       setSending(false);
     }
@@ -602,6 +632,44 @@ export function ChatView({
             );
           })
         )}
+
+        {ephemeralBotMsgs.map((bm) => (
+          <div
+            key={bm.id}
+            className="mx-1 mt-3 rounded-xl border border-red-500/30 bg-[#171219] px-3.5 py-2.5 shadow-lg"
+          >
+            <div className="flex items-start gap-2.5">
+              <Avatar
+                name={BOT_IDENTITY.name}
+                color="#dc2626"
+                photoURL={BOT_IDENTITY.avatar}
+                size="xs"
+              />
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-xs font-bold text-[#ff7373]">{BOT_IDENTITY.name}</span>
+                    <span className="rounded bg-[#dc2626] px-1 py-0.5 text-[9px] font-bold text-white">BOT</span>
+                    <span className={`hidden sm:inline rounded border px-1 py-0.5 text-[9px] text-[#b9b0bc] ${STYLE_META.normal.badgeClass}`}>
+                      Only you can see this
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setEphemeralBotMsgs((prev) => prev.filter((x) => x.id !== bm.id))}
+                    className="rounded p-0.5 text-[#8a7f8e] hover:text-white cursor-pointer"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                <p className="mt-1 whitespace-pre-wrap break-words text-[13px] leading-relaxed text-[#e6dfe9]">
+                  {bm.text}
+                </p>
+              </div>
+            </div>
+          </div>
+        ))}
+
         <div ref={endRef} />
       </div>
 

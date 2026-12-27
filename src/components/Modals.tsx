@@ -1,6 +1,14 @@
 import { Bell, Check, Copy, Crown, Hash, LogOut, MessageSquare, Music, Phone, Play, Square, Trash2, Upload, UserPlus, Volume2, X } from 'lucide-react';
 import { useRef, useState } from 'react';
 import {
+  type BotGender,
+  GENDER_META,
+  loadBotPrefs,
+  type NotificationStyle,
+  saveBotPrefs,
+  STYLE_META,
+} from '../lib/botPersona';
+import {
   AVATAR_COLORS,
   getInitials,
   SERVER_ICON_OPTIONS,
@@ -533,6 +541,7 @@ export function UserSettingsModal({
   soundsEnabled,
   notificationPermission,
   onRequestNotifications,
+  onTestNotification,
   onToggleSounds,
   onSave,
   onSignOut,
@@ -542,6 +551,7 @@ export function UserSettingsModal({
   soundsEnabled: boolean;
   notificationPermission: BrowserNotificationState;
   onRequestNotifications: () => Promise<void>;
+  onTestNotification: () => void;
   onToggleSounds: () => void;
   onSave: (data: {
     displayName: string;
@@ -571,6 +581,7 @@ export function UserSettingsModal({
   const [ringError, setRingError] = useState<string | null>(null);
   const [previewingRing, setPreviewingRing] = useState(false);
   const ringInputRef = useRef<HTMLInputElement | null>(null);
+  const [botPrefs, setBotPrefs] = useState(() => loadBotPrefs());
 
   const handleClose = () => {
     stopRingtone();
@@ -794,7 +805,7 @@ export function UserSettingsModal({
           <div className="flex items-center justify-between gap-3 rounded-lg border border-white/[0.07] bg-[#141116] px-3 py-2.5 text-xs text-[#e6dfe9]">
             <span className="inline-flex items-center gap-2">
               <Bell className="h-3.5 w-3.5 text-[#ff7373]" />
-              <span>Desktop browser alerts</span>
+              <span>App &amp; background alerts</span>
             </span>
             {notificationPermission === 'granted' ? (
               <span className="font-semibold text-emerald-400">Enabled</span>
@@ -811,6 +822,68 @@ export function UserSettingsModal({
                 Enable
               </button>
             )}
+          </div>
+
+          {/* Notification Announcement Style & Evil Discord Bot Gender */}
+          <div className="space-y-2.5 rounded-lg border border-white/[0.07] bg-[#141116] p-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-2 text-xs font-semibold text-[#e6dfe9]">
+                <Bell className="h-3.5 w-3.5 text-[#ff7373]" />
+                Announcement Style &amp; Bot Voice
+              </span>
+              <button
+                type="button"
+                onClick={onTestNotification}
+                className="rounded bg-white/10 px-2 py-1 text-[11px] font-semibold text-white hover:bg-white/20 cursor-pointer"
+              >
+                Test Alert
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+              {(['normal', 'evil', 'kawaii', 'tsundere'] as NotificationStyle[]).map((s) => {
+                const active = botPrefs.style === s;
+                return (
+                  <button
+                    key={s}
+                    type="button"
+                    onClick={() => setBotPrefs(saveBotPrefs({ style: s }))}
+                    className={`rounded-md border px-2 py-1.5 text-left transition-colors cursor-pointer ${
+                      active
+                        ? STYLE_META[s].badgeClass
+                        : 'border-white/10 bg-[#1a161e] text-[#b9b0bc] hover:text-white'
+                    }`}
+                  >
+                    <div className="truncate text-[11px] font-semibold">{STYLE_META[s].label}</div>
+                    <div className="truncate text-[9px] opacity-80">{STYLE_META[s].desc}</div>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-white/[0.06]">
+              <span className="text-[11px] text-[#b9b0bc]">Evil Discord Bot Gender:</span>
+              <div className="flex items-center gap-1">
+                {(['neutral', 'female', 'male'] as BotGender[]).map((g) => (
+                  <button
+                    key={g}
+                    type="button"
+                    onClick={() => setBotPrefs(saveBotPrefs({ gender: g }))}
+                    className={`rounded px-2 py-1 text-[11px] font-semibold transition-colors cursor-pointer ${
+                      botPrefs.gender === g
+                        ? 'bg-[#dc2626] text-white'
+                        : 'bg-white/5 text-[#b9b0bc] hover:text-white'
+                    }`}
+                  >
+                    {GENDER_META[g].label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <p className="text-[10px] leading-relaxed text-[#8a7f8e]">
+              Works for foreground &amp; background tabs / installed PWA. Push alerts while the app is completely closed require a push server (FCM).
+            </p>
           </div>
 
           {/* Call Ringtone Picker & Custom Upload */}

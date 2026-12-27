@@ -16,6 +16,7 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { useState } from 'react';
+import { BOT_IDENTITY } from '../lib/botPersona';
 import { STATUS_META } from '../lib/constants';
 import { getEffectiveStatus } from '../lib/presence';
 import type {
@@ -43,6 +44,7 @@ interface ChannelSidebarProps {
   micMuted: boolean;
   deafened: boolean;
   onSelectFriends: () => void;
+  onSelectBot: () => void;
   onSelectDm: (dmId: string, peerId: string) => void;
   onSelectChannel: (channel: ChannelDoc) => void;
   onOpenCreateChannel: (type: 'text' | 'voice') => void;
@@ -72,6 +74,7 @@ export function ChannelSidebar({
   micMuted,
   deafened,
   onSelectFriends,
+  onSelectBot,
   onSelectDm,
   onSelectChannel,
   onOpenCreateChannel,
@@ -350,9 +353,44 @@ export function ChannelSidebar({
               <div className="mb-1.5 px-2 text-[11px] font-semibold tracking-wider text-[#8a7f8e]">
                 DIRECT MESSAGES
               </div>
+
+              {/* Pinned Evil Discord Bot */}
+              <button
+                type="button"
+                onClick={onSelectBot}
+                className={`mb-1 flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left transition-colors cursor-pointer ${
+                  activeView.kind === 'bot'
+                    ? 'bg-red-600/20 text-white border border-red-500/30'
+                    : 'text-[#e6dfe9] hover:bg-white/[0.06] hover:text-white border border-transparent'
+                }`}
+              >
+                <Avatar
+                  name={BOT_IDENTITY.name}
+                  color="#dc2626"
+                  photoURL={BOT_IDENTITY.avatar}
+                  size="sm"
+                  status="online"
+                  showStatus
+                  borderColor="#181519"
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5">
+                    <span className="truncate text-[14px] font-semibold">
+                      {BOT_IDENTITY.name}
+                    </span>
+                    <span className="shrink-0 rounded bg-[#dc2626] px-1 py-0.5 text-[9px] font-bold tracking-wide text-white">
+                      BOT
+                    </span>
+                  </div>
+                  <div className="truncate text-[11px] text-[#8a7f8e]">
+                    Alerts, commands &amp; styles
+                  </div>
+                </div>
+              </button>
+
               {dmChannels.length === 0 ? (
                 <p className="px-2 py-2 text-xs leading-relaxed text-[#8a7f8e]">
-                  No direct messages yet. Add a friend and start chatting.
+                  No friend DMs yet. Add a friend and start chatting.
                 </p>
               ) : (
                 <div className="space-y-0.5">

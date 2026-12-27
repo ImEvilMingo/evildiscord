@@ -1,4 +1,4 @@
-const CACHE_NAME = 'evil-discord-static-v1';
+const CACHE_NAME = 'evil-discord-static-v2';
 
 self.addEventListener('install', (event) => {
   event.waitUntil(self.skipWaiting());
@@ -41,6 +41,38 @@ self.addEventListener('fetch', (event) => {
       })
     );
   }
+});
+
+// Ready for future server-side Web Push / FCM payloads
+self.addEventListener('push', (event) => {
+  let payload = {
+    title: 'Evil Discord',
+    body: 'You have a new notification!',
+    tag: 'evil-push',
+  };
+  try {
+    if (event.data) {
+      const parsed = event.data.json();
+      payload = {
+        title: parsed.title || parsed.notification?.title || payload.title,
+        body: parsed.body || parsed.notification?.body || payload.body,
+        tag: parsed.tag || payload.tag,
+      };
+    }
+  } catch {
+    if (event.data) {
+      payload.body = event.data.text() || payload.body;
+    }
+  }
+  event.waitUntil(
+    self.registration.showNotification(payload.title, {
+      body: payload.body,
+      tag: payload.tag,
+      icon: '/assets/icons/icon-192.png',
+      badge: '/assets/icons/icon-192.png',
+      vibrate: [180, 60, 180],
+    })
+  );
 });
 
 self.addEventListener('notificationclick', (event) => {
