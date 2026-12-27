@@ -1,0 +1,6 @@
+{
+  "name": "EVIL discord",
+  "description": "EVIL discord — real-time servers, channels, friends, direct messages, voice lounges, and rich clickable links.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
