@@ -275,6 +275,36 @@ export interface BotCommandResult {
   triggerTestNotification?: boolean;
 }
 
+export function isInstantUtilityCommand(rawInput: string): boolean {
+  const lower = rawInput.trim().toLowerCase();
+  return /^(!|\/)(help|style|mood|gender|test|coin|flip|roll|ping|status)\b/.test(lower);
+}
+
+export async function sendBotChatRequest(params: {
+  message: string;
+  history: BotMessage[];
+  prefs: BotPrefs;
+  userName: string;
+}): Promise<string> {
+  const res = await fetch('/api/bot-chat', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      message: params.message,
+      history: params.history.slice(-12).map((m) => ({ role: m.from, text: m.text })),
+      style: params.prefs.style,
+      gender: params.prefs.gender,
+      userName: params.userName,
+    }),
+  });
+
+  const data = (await res.json().catch(() => ({}))) as { reply?: string; error?: string };
+  if (!res.ok || !data.reply) {
+    throw new Error(data.error || `Bot request failed (${res.status}).`);
+  }
+  return data.reply;
+}
+
 export function generateBotReply(
   rawInput: string,
   userName: string,
@@ -300,16 +330,13 @@ export function generateBotReply(
   if (lower === '!help' || lower === '/help' || lower === 'help') {
     return {
       reply: [
-        `Evil Discord Bot Commands (Style: ${STYLE_META[style].label} · Gender: ${GENDER_META[currentPrefs.gender].label})`,
-        `• !style normal | evil | kawaii | tsundere — change notification & bot personality`,
+        `Evil Discord AI Chatbot (Style: ${STYLE_META[style].label} · Gender: ${GENDER_META[currentPrefs.gender].label})`,
+        `Just talk to me about anything right here—or tag **@evil** / **!ask** in any channel or DM!`,
+        `• !style normal | evil | kawaii | tsundere — change personality & alerts`,
         `• !gender neutral | female | male — choose my gender voice`,
         `• !test — send a live styled notification right now`,
-        `• !roast — get roasted in my current style`,
-        `• !compliment — get praised`,
-        `• !8ball <question> — ask the cursed magic 8-ball`,
-        `• !roll [max] — roll dice (default 100)`,
-        `• !coin — flip a coin`,
-        `• !ping — check bot latency`,
+        `• !roast / !compliment / !8ball <question> — AI-generated banter`,
+        `• !roll [max] / !coin / !ping — quick utility commands`,
         `• !hamburger — ???`,
       ].join('\n'),
     };

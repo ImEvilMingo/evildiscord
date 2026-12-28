@@ -20,6 +20,9 @@ import {
   BOT_IDENTITY,
   type BotMessage,
   generateBotReply,
+  isInstantUtilityCommand,
+  loadBotPrefs,
+  sendBotChatRequest,
   STYLE_META,
 } from '../lib/botPersona';
 import { QUICK_EMOJIS } from '../lib/constants';
@@ -355,13 +358,14 @@ export function ChatView({
       setReplyTo(null);
       inputRef.current?.focus();
 
-      // Trigger Evil Discord BOT ephemeral reply on commands or "hamburger" easter egg
+      // Trigger Evil Discord BOT reply on commands, @evil mentions, !ask/!chat/!bot, or "hamburger"
       const lower = trimmed.toLowerCase();
-      const isBotTrigger =
-        /^!(help|style|mood|gender|test|roast|compliment|praise|coin|flip|roll|8ball|ping|status|hamburger|burger)\b/.test(lower) ||
-        /^\/(help|style|gender|test|roast|compliment|coin|roll|8ball|ping|burger)\b/.test(lower) ||
+      const isAiPrompt =
+        /^(@evil|!bot\b|!ask\b|!chat\b|!roast\b|!compliment\b|!praise\b|!8ball\b)/i.test(lower) ||
         lower.includes('hamburger');
-      if (isBotTrigger) {
+      const isUtility = isInstantUtilityCommand(trimmed);
+
+      if (isUtility) {
         const senderName = profilesMap[currentUid]?.displayName || 'member';
         const res = generateBotReply(trimmed, senderName);
         if (res.triggerTestNotification) onBotTestNotification?.();
@@ -374,6 +378,36 @@ export function ChatView({
             createdAtMs: Date.now(),
           },
         ]);
+      } else if (isAiPrompt) {
+        const senderName = profilesMap[currentUid]?.displayName || 'member';
+        const cleanedPrompt = trimmed.replace(/^(@evil|!bot|!ask|!chat)\s*/i, '').trim() || trimmed;
+        const placeholderId = `ebot_${Date.now()}`;
+        setEphemeralBotMsgs((prev) => [
+          ...prev.slice(-2),
+          {
+            id: placeholderId,
+            from: 'bot',
+            text: 'Evil Discord is thinking...',
+            createdAtMs: Date.now(),
+          },
+        ]);
+        void sendBotChatRequest({
+          message: cleanedPrompt,
+          history: [],
+          prefs: loadBotPrefs(),
+          userName: senderName,
+        })
+          .then((reply) => {
+            setEphemeralBotMsgs((prev) =>
+              prev.map((m) => (m.id === placeholderId ? { ...m, text: reply } : m))
+            );
+          })
+          .catch((err) => {
+            const msg = err instanceof Error ? err.message : 'Could not reach Evil Discord right now.';
+            setEphemeralBotMsgs((prev) =>
+              prev.map((m) => (m.id === placeholderId ? { ...m, text: msg } : m))
+            );
+          });
       }
     } finally {
       setSending(false);

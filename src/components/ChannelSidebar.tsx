@@ -383,7 +383,7 @@ export function ChannelSidebar({
                     </span>
                   </div>
                   <div className="truncate text-[11px] text-[#8a7f8e]">
-                    Alerts, commands &amp; styles
+                    AI chatbot · alerts &amp; styles
                   </div>
                 </div>
               </button>
