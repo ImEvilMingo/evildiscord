@@ -1,11 +1,9 @@
 import {
   createUserWithEmailAndPassword,
-  getRedirectResult,
   onAuthStateChanged,
   sendEmailVerification,
   signInWithEmailAndPassword,
   signInWithPopup,
-  signInWithRedirect,
   signOut,
 } from 'firebase/auth';
 import {
@@ -39,7 +37,7 @@ import {
 import { NotificationBannerStack, NotificationBell } from './components/NotificationCenter';
 import { ProfilePage } from './components/ProfilePage';
 import { ServerRail } from './components/ServerRail';
-import { SignInScreen } from './components/SignInScreen';
+import { type EmailAuthMode, SignInScreen } from './components/SignInScreen';
 import { VoiceRoomView } from './components/VoiceRoomView';
 import {
   auth,
@@ -48,7 +46,6 @@ import {
   formatFriendlyError,
   googleProvider,
   handleFirestoreError,
-  isCapacitorNative,
   OperationType,
 } from './lib/firebase';
 import { formatStyledAnnouncement, loadBotPrefs } from './lib/botPersona';
@@ -145,6 +142,8 @@ interface ActiveCallState {
 function EvilDiscordApp() {
   const [authReady, setAuthReady] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [unverifiedEmail, setUnverifiedEmail] = useState<string | null>(null);
+  const [verificationMessage, setVerificationMessage] = useState<string | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
 
   const [memberships, setMemberships] = useState<UserServerMembership[]>([]);
@@ -408,17 +407,25 @@ function EvilDiscordApp() {
     void refreshAllServers();
   }, [isAppOwner, refreshAllServers]);
 
-  // --- Auth state (+ redirect result handling on mobile browsers) ---
+  // --- Auth state ---
   useEffect(() => {
-    void getRedirectResult(auth).catch((err) => {
-      setAuthError(formatFriendlyAuthError(err));
-    });
     const unsub = onAuthStateChanged(auth, async (user) => {
       if (!user) {
         setProfile(null);
+        setUnverifiedEmail(null);
+        setVerificationMessage(null);
         setAuthReady(true);
         return;
       }
+      if (!user.emailVerified) {
+        setProfile(null);
+        setUnverifiedEmail(user.email || 'your email');
+        setAuthError(null);
+        setAuthReady(true);
+        return;
+      }
+      setUnverifiedEmail(null);
+      setVerificationMessage(null);
       try {
         const ensured = await ensureUserProfile(user);
         setProfile(ensured);
@@ -993,39 +1000,72 @@ function EvilDiscordApp() {
 
   const handleSignIn = async () => {
     setAuthError(null);
+    setVerificationMessage(null);
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
-      const code = (err as { code?: string })?.code || '';
-      if (
-        !isCapacitorNative() &&
-        (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment')
-      ) {
-        try {
-          await signInWithRedirect(auth, googleProvider);
-          return;
-        } catch (redirErr) {
-          setAuthError(formatFriendlyAuthError(redirErr));
-          return;
-        }
-      }
       setAuthError(formatFriendlyAuthError(err));
     }
   };
 
-  const handleEmailAuth = async (mode: 'signin' | 'signup', email: string, password: string) => {
+  const handleEmailAuth = async (mode: EmailAuthMode, email: string, password: string) => {
     setAuthError(null);
+    setVerificationMessage(null);
     try {
       if (mode === 'signup') {
         const cred = await createUserWithEmailAndPassword(auth, email, password);
-        await sendEmailVerification(cred.user).catch(() => {});
-        showToast('Account created! Check your email to verify.');
+        try {
+          await sendEmailVerification(cred.user);
+          setVerificationMessage('Verification email sent! Check your inbox and Spam folder.');
+        } catch (verifyErr) {
+          setAuthError(formatFriendlyAuthError(verifyErr));
+        }
       } else {
         await signInWithEmailAndPassword(auth, email, password);
       }
     } catch (err) {
       setAuthError(formatFriendlyAuthError(err));
     }
+  };
+
+  const handleResendVerification = async () => {
+    const current = auth.currentUser;
+    if (!current) return;
+    setAuthError(null);
+    setVerificationMessage(null);
+    try {
+      await sendEmailVerification(current);
+      setVerificationMessage('New verification email sent! Open the link in your inbox (or Spam folder).');
+    } catch (err) {
+      setAuthError(formatFriendlyAuthError(err));
+    }
+  };
+
+  const handleCheckVerified = async () => {
+    const current = auth.currentUser;
+    if (!current) return;
+    setAuthError(null);
+    setVerificationMessage(null);
+    try {
+      await current.reload();
+      await current.getIdToken(true);
+      if (!current.emailVerified) {
+        setAuthError('Your email is not verified yet. Tap the link we sent to your inbox first.');
+        return;
+      }
+      setUnverifiedEmail(null);
+      const ensured = await ensureUserProfile(current);
+      setProfile(ensured);
+      setProfilesMap((prev) => ({ ...prev, [ensured.uid]: ensured }));
+    } catch (err) {
+      setAuthError(formatFriendlyError(err, 'Could not verify your account yet. Please try again.'));
+    }
+  };
+
+  const handleSignOutUnverified = async () => {
+    setAuthError(null);
+    setVerificationMessage(null);
+    await signOut(auth);
   };
 
   const handleTestNotification = useCallback(() => {
@@ -1875,6 +1915,11 @@ function EvilDiscordApp() {
         onSignIn={handleSignIn}
         onEmailAuth={handleEmailAuth}
         error={authError}
+        unverifiedEmail={unverifiedEmail}
+        verificationMessage={verificationMessage}
+        onResendVerification={handleResendVerification}
+        onCheckVerified={handleCheckVerified}
+        onSignOut={handleSignOutUnverified}
       />
     );
   }
@@ -2029,51 +2074,6 @@ function EvilDiscordApp() {
 
       {/* Main Content Area */}
       <main className="flex h-full flex-1 min-w-0 flex-col">
-        {auth.currentUser && !auth.currentUser.emailVerified && (
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/35 bg-amber-950/75 px-3 py-2 text-xs text-amber-100">
-            <span>
-              Verify your email (<strong>{auth.currentUser.email}</strong>) to unlock sending messages, calls, and friend requests.
-            </span>
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={async () => {
-                  if (!auth.currentUser) return;
-                  try {
-                    await sendEmailVerification(auth.currentUser);
-                    showToast('Verification email sent!');
-                  } catch (err) {
-                    showToast(formatFriendlyAuthError(err), 'err');
-                  }
-                }}
-                className="rounded-md bg-amber-500/25 border border-amber-400/40 px-2.5 py-1 text-[11px] font-semibold text-amber-100 hover:bg-amber-500/35 cursor-pointer"
-              >
-                Resend
-              </button>
-              <button
-                type="button"
-                onClick={async () => {
-                  if (!auth.currentUser) return;
-                  try {
-                    await auth.currentUser.reload();
-                    await auth.currentUser.getIdToken(true);
-                    if (auth.currentUser.emailVerified) {
-                      setPresenceNow(Date.now());
-                      showToast('Email verified! You are all set.');
-                    } else {
-                      showToast('Not verified yet — click the link in your email first.', 'err');
-                    }
-                  } catch (err) {
-                    showToast(formatFriendlyAuthError(err), 'err');
-                  }
-                }}
-                className="rounded-md bg-emerald-600/80 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-500 cursor-pointer"
-              >
-                I Verified
-              </button>
-            </div>
-          </div>
-        )}
         <div className="flex min-h-0 flex-1 min-w-0">
         {activeView.kind === 'friends' && (
           <FriendsView

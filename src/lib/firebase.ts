@@ -4,7 +4,10 @@ import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+export const db =
+  firebaseConfig.firestoreDatabaseId && firebaseConfig.firestoreDatabaseId !== '(default)'
+    ? getFirestore(app, firebaseConfig.firestoreDatabaseId)
+    : getFirestore(app);
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 
@@ -98,29 +101,29 @@ export function formatFriendlyAuthError(error: unknown): string {
   const msg = error instanceof Error ? error.message : String(error || '');
 
   if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-    return 'Sign-in was canceled before finishing.';
+    return 'Sign-in was canceled before finishing. Tap Continue with Google to try again.';
   }
   if (code === 'auth/unauthorized-domain') {
-    return `This domain (${window.location.hostname}) is not authorized in Firebase Auth yet. Add "${window.location.hostname}" under Firebase Console → Authentication → Settings → Authorized domains, or sign in via the web link.`;
+    return `This domain (${window.location.hostname}) is not allowed yet in Firebase Console → Authentication → Settings → Authorized domains for project hi-im-john-evil.`;
   }
   if (
     code === 'auth/popup-blocked' ||
     code === 'auth/operation-not-supported-in-this-environment' ||
     msg.includes('disallowed_useragent')
   ) {
-    return 'Google Sign-In popups are blocked inside this app WebView. Use Email & Password below, or open EVIL discord in Chrome to use Google Sign-In.';
+    return 'Google blocks pop-up login inside embedded app WebViews. Use Email & Password below inside the APK, or open the web link in Chrome for Google Sign-In.';
   }
   if (code === 'auth/operation-not-allowed') {
-    return 'Email & Password sign-in is not enabled yet in Firebase Console (Authentication → Sign-in method → Email/Password).';
+    return 'This sign-in method is not enabled yet in hi-im-john-evil. Open Firebase Console → Authentication → Sign-in method and enable Email/Password (and Google).';
   }
   if (code === 'auth/invalid-credential' || code === 'auth/wrong-password' || code === 'auth/user-not-found') {
-    return 'Incorrect email or password. Double-check your details or create an account.';
+    return 'Incorrect email or password. If you are new, switch to Create Account.';
   }
   if (code === 'auth/email-already-in-use') {
-    return 'An account with this email already exists. Try signing in instead.';
+    return 'An account with this email already exists. Switch to Sign In to log in.';
   }
   if (code === 'auth/weak-password') {
-    return 'Password is too weak. Please use at least 6 characters.';
+    return 'Password must be at least 6 characters long.';
   }
   if (code === 'auth/invalid-email') {
     return 'Please enter a valid email address.';

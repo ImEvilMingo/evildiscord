@@ -1,23 +1,53 @@
-import { ArrowRight, Mail, ShieldCheck, Smartphone } from 'lucide-react';
-import { useState } from 'react';
+import {
+  ArrowRight,
+  CheckCircle2,
+  Eye,
+  EyeOff,
+  LogOut,
+  Mail,
+  RefreshCw,
+  ShieldCheck,
+  Smartphone,
+} from 'lucide-react';
+import { type FormEvent, useState } from 'react';
 import { BRAND_IMAGES } from '../lib/constants';
 import { isCapacitorNative } from '../lib/firebase';
 
+export type EmailAuthMode = 'signin' | 'signup';
+
 interface SignInScreenProps {
   onSignIn: () => Promise<void>;
-  onEmailAuth: (mode: 'signin' | 'signup', email: string, password: string) => Promise<void>;
+  onEmailAuth: (mode: EmailAuthMode, email: string, password: string) => Promise<void>;
   error: string | null;
+  unverifiedEmail?: string | null;
+  onResendVerification?: () => Promise<void>;
+  onCheckVerified?: () => Promise<void>;
+  onSignOut?: () => Promise<void>;
+  verificationMessage?: string | null;
 }
 
-export function SignInScreen({ onSignIn, onEmailAuth, error }: SignInScreenProps) {
+export function SignInScreen({
+  onSignIn,
+  onEmailAuth,
+  error,
+  unverifiedEmail,
+  onResendVerification,
+  onCheckVerified,
+  onSignOut,
+  verificationMessage,
+}: SignInScreenProps) {
   const isNativeApp = isCapacitorNative();
-  const [busy, setBusy] = useState(false);
-  const [showEmail, setShowEmail] = useState(isNativeApp);
-  const [authMode, setAuthMode] = useState<'signin' | 'signup'>('signin');
+  const [mode, setMode] = useState<EmailAuthMode>('signin');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [localError, setLocalError] = useState<string | null>(null);
+
+  const displayError = localError || error;
 
   const handleGoogleClick = async () => {
+    setLocalError(null);
     setBusy(true);
     try {
       await onSignIn();
@@ -26,16 +56,118 @@ export function SignInScreen({ onSignIn, onEmailAuth, error }: SignInScreenProps
     }
   };
 
-  const handleEmailSubmit = async (e: React.FormEvent) => {
+  const handleEmailSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!email.trim() || password.length < 6) return;
+    setLocalError(null);
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail || !trimmedEmail.includes('@')) {
+      setLocalError('Please enter a valid email address.');
+      return;
+    }
+    if (password.length < 6) {
+      setLocalError('Password must be at least 6 characters.');
+      return;
+    }
     setBusy(true);
     try {
-      await onEmailAuth(authMode, email.trim(), password);
+      await onEmailAuth(mode, trimmedEmail, password);
     } finally {
       setBusy(false);
     }
   };
+
+  const handleVerifyAction = async (fn?: () => Promise<void>) => {
+    if (!fn) return;
+    setBusy(true);
+    try {
+      await fn();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (unverifiedEmail) {
+    return (
+      <div className="relative flex h-[100dvh] w-full overflow-y-auto bg-[#100e11] text-[#f4f1f4]">
+        <img
+          src={BRAND_IMAGES.signinBackdrop}
+          alt=""
+          referrerPolicy="no-referrer"
+          className="fixed inset-0 h-full w-full object-cover opacity-55"
+        />
+        <div className="fixed inset-0 bg-gradient-to-t from-[#100e11] via-[#100e11]/70 to-[#100e11]/55" />
+
+        <div className="relative z-10 m-auto w-full max-w-[440px] px-4 py-8 sm:px-6">
+          <div className="rounded-2xl border border-white/10 bg-[#181519]/92 p-6 sm:p-8 backdrop-blur-xl shadow-2xl">
+            <div className="mb-5 flex items-center gap-3.5">
+              <img
+                src={BRAND_IMAGES.mark}
+                alt="EVIL discord"
+                referrerPolicy="no-referrer"
+                className="h-12 w-12 rounded-xl object-cover"
+              />
+              <div>
+                <h1 className="font-display text-2xl font-extrabold tracking-tight text-white">
+                  Verify your email
+                </h1>
+                <p className="text-xs text-[#b9b0bc]">One quick step before entering</p>
+              </div>
+            </div>
+
+            <p className="text-sm leading-relaxed text-[#d4cbd6]">
+              We sent a verification link to{' '}
+              <strong className="text-white break-all">{unverifiedEmail}</strong>. Open that email
+              (check Spam/Junk too), tap the link, then come back and press continue below.
+            </p>
+
+            {verificationMessage && (
+              <div className="mt-4 rounded-lg border border-emerald-500/35 bg-emerald-950/45 px-3.5 py-2.5 text-xs leading-relaxed text-emerald-200">
+                {verificationMessage}
+              </div>
+            )}
+
+            {displayError && (
+              <div className="mt-4 rounded-lg border border-red-500/40 bg-red-950/50 px-3.5 py-2.5 text-xs leading-relaxed text-red-200">
+                {displayError}
+              </div>
+            )}
+
+            <div className="mt-6 space-y-2.5">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleVerifyAction(onCheckVerified)}
+                className="flex w-full items-center justify-center gap-2 rounded-lg bg-[#dc2626] px-4 py-3 text-sm font-semibold text-white hover:bg-[#ef4444] disabled:opacity-60 transition-colors cursor-pointer"
+              >
+                <CheckCircle2 className="h-4 w-4 shrink-0" />
+                <span>{busy ? 'Checking...' : "I've verified — Enter EVIL discord"}</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleVerifyAction(onResendVerification)}
+                className="flex w-full items-center justify-center gap-2 rounded-lg border border-white/15 bg-white/5 px-4 py-2.5 text-sm font-medium text-[#f4f1f4] hover:bg-white/10 disabled:opacity-60 transition-colors cursor-pointer"
+              >
+                <RefreshCw className="h-4 w-4 shrink-0" />
+                <span>Resend verification email</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleVerifyAction(onSignOut)}
+                className="flex w-full items-center justify-center gap-2 rounded-lg px-4 py-2 text-xs font-medium text-[#b9b0bc] hover:text-white transition-colors cursor-pointer"
+              >
+                <LogOut className="h-3.5 w-3.5 shrink-0" />
+                <span>Use a different account</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="relative flex h-[100dvh] w-full overflow-y-auto bg-[#100e11] text-[#f4f1f4]">
@@ -74,108 +206,128 @@ export function SignInScreen({ onSignIn, onEmailAuth, error }: SignInScreenProps
           </p>
 
           {isNativeApp && (
-            <div className="mt-4 flex items-start gap-2 rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-xs text-amber-100">
+            <div className="mt-4 flex items-start gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 p-3 text-xs leading-relaxed text-amber-100">
               <Smartphone className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
               <span>
                 Android app tip: Google blocks pop-up login inside embedded app views. Use{' '}
-                <strong>Email &amp; Password</strong> below inside the APK, or open the web link in Chrome for Google Sign-In.
+                <strong>Email &amp; Password</strong> below inside the APK, or open the web link in
+                Chrome for Google Sign-In.
               </span>
             </div>
           )}
 
-          {error && (
+          {displayError && (
             <div className="mt-4 rounded-lg border border-red-500/40 bg-red-950/50 px-3.5 py-2.5 text-xs leading-relaxed text-red-200">
-              {error}
+              {displayError}
             </div>
           )}
 
-          {/* Email / Password form (works natively inside Android APK WebView!) */}
-          {showEmail ? (
-            <form onSubmit={handleEmailSubmit} className="mt-5 space-y-3">
-              <div className="flex rounded-lg border border-white/10 bg-[#120f14] p-0.5 text-xs font-semibold">
-                <button
-                  type="button"
-                  onClick={() => setAuthMode('signin')}
-                  className={`flex-1 rounded-md py-1.5 transition-colors cursor-pointer ${
-                    authMode === 'signin' ? 'bg-[#dc2626] text-white' : 'text-[#b9b0bc] hover:text-white'
-                  }`}
-                >
-                  Sign In
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setAuthMode('signup')}
-                  className={`flex-1 rounded-md py-1.5 transition-colors cursor-pointer ${
-                    authMode === 'signup' ? 'bg-[#dc2626] text-white' : 'text-[#b9b0bc] hover:text-white'
-                  }`}
-                >
-                  Create Account
-                </button>
-              </div>
+          <div className="mt-5 grid grid-cols-2 rounded-lg bg-[#100e11] p-1">
+            <button
+              type="button"
+              onClick={() => {
+                setMode('signin');
+                setLocalError(null);
+              }}
+              className={`rounded-md py-2 text-xs font-semibold transition-colors cursor-pointer ${
+                mode === 'signin'
+                  ? 'bg-[#dc2626] text-white'
+                  : 'text-[#b9b0bc] hover:text-white'
+              }`}
+            >
+              Sign In
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMode('signup');
+                setLocalError(null);
+              }}
+              className={`rounded-md py-2 text-xs font-semibold transition-colors cursor-pointer ${
+                mode === 'signup'
+                  ? 'bg-[#dc2626] text-white'
+                  : 'text-[#b9b0bc] hover:text-white'
+              }`}
+            >
+              Create Account
+            </button>
+          </div>
+
+          <form onSubmit={(e) => void handleEmailSubmit(e)} className="mt-4 space-y-3">
+            <div>
+              <label className="sr-only" htmlFor="auth-email">
+                Email address
+              </label>
               <input
+                id="auth-email"
                 type="email"
-                required
                 autoComplete="email"
+                required
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                placeholder="Email address"
-                className="w-full rounded-lg border border-white/10 bg-[#120f14] px-3.5 py-2.5 text-sm text-white placeholder-[#8a7f8e] focus:border-red-500/60 focus:outline-none"
+                placeholder="you@example.com"
+                className="w-full rounded-lg border border-white/10 bg-[#100e11] px-3.5 py-2.5 text-sm text-white placeholder-[#7d7381] focus:border-red-500 focus:outline-none"
               />
+            </div>
+
+            <div className="relative">
+              <label className="sr-only" htmlFor="auth-password">
+                Password
+              </label>
               <input
-                type="password"
+                id="auth-password"
+                type={showPassword ? 'text' : 'password'}
+                autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
                 required
                 minLength={6}
-                autoComplete={authMode === 'signup' ? 'new-password' : 'current-password'}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder="Password (min. 6 characters)"
-                className="w-full rounded-lg border border-white/10 bg-[#120f14] px-3.5 py-2.5 text-sm text-white placeholder-[#8a7f8e] focus:border-red-500/60 focus:outline-none"
+                placeholder={mode === 'signup' ? 'Create password (min 6 chars)' : 'Password'}
+                className="w-full rounded-lg border border-white/10 bg-[#100e11] px-3.5 py-2.5 pr-10 text-sm text-white placeholder-[#7d7381] focus:border-red-500 focus:outline-none"
               />
               <button
-                type="submit"
-                disabled={busy}
-                className="flex w-full items-center justify-center gap-2 rounded-lg bg-[#dc2626] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#ef4444] disabled:opacity-60 transition-colors cursor-pointer"
+                type="button"
+                aria-label={showPassword ? 'Hide password' : 'Show password'}
+                onClick={() => setShowPassword((v) => !v)}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#8a7f8e] hover:text-white cursor-pointer"
               >
-                <Mail className="h-4 w-4 shrink-0" />
-                <span>
-                  {busy
-                    ? 'Please wait...'
-                    : authMode === 'signup'
-                      ? 'Create Account with Email'
-                      : 'Sign In with Email'}
-                </span>
+                {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
               </button>
-            </form>
-          ) : null}
+            </div>
 
-          <div className={showEmail ? 'mt-3 flex items-center gap-3 text-[11px] text-[#8a7f8e]' : 'hidden'}>
-            <span className="h-px flex-1 bg-white/10" />
+            <button
+              type="submit"
+              disabled={busy}
+              className="flex w-full items-center justify-center gap-2 rounded-lg bg-[#dc2626] px-4 py-3 text-sm font-semibold text-white hover:bg-[#ef4444] disabled:opacity-60 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Mail className="h-4 w-4 shrink-0" />
+              <span>
+                {busy
+                  ? mode === 'signup'
+                    ? 'Creating account...'
+                    : 'Signing in...'
+                  : mode === 'signup'
+                    ? 'Create Account with Email'
+                    : 'Sign In with Email'}
+              </span>
+            </button>
+          </form>
+
+          <div className="my-4 flex items-center gap-3 text-[11px] uppercase tracking-wider text-[#7d7381]">
+            <div className="h-px flex-1 bg-white/10" />
             <span>or</span>
-            <span className="h-px flex-1 bg-white/10" />
+            <div className="h-px flex-1 bg-white/10" />
           </div>
 
           <button
             type="button"
             disabled={busy}
-            onClick={handleGoogleClick}
-            className={`${
-              showEmail ? 'mt-3 bg-white/[0.08] hover:bg-white/[0.14]' : 'mt-6 bg-[#dc2626] hover:bg-[#ef4444]'
-            } flex w-full items-center justify-center gap-2.5 rounded-lg px-5 py-3 text-sm font-semibold text-white disabled:opacity-60 transition-colors cursor-pointer whitespace-nowrap`}
+            onClick={() => void handleGoogleClick()}
+            className="flex w-full items-center justify-center gap-2 rounded-lg border border-white/15 bg-white/5 px-5 py-2.5 text-sm font-semibold text-white hover:bg-white/10 disabled:opacity-60 transition-colors cursor-pointer whitespace-nowrap"
           >
-            <span>{busy ? 'Signing in...' : 'Continue with Google'}</span>
+            <span>Continue with Google</span>
             <ArrowRight className="h-4 w-4 shrink-0" />
           </button>
-
-          {!showEmail && (
-            <button
-              type="button"
-              onClick={() => setShowEmail(true)}
-              className="mt-2.5 flex w-full items-center justify-center gap-2 rounded-lg border border-white/10 bg-white/[0.03] px-4 py-2 text-xs font-medium text-[#b9b0bc] hover:bg-white/[0.08] hover:text-white transition-colors cursor-pointer"
-            >
-              <Mail className="h-3.5 w-3.5" />
-              <span>Use Email &amp; Password instead</span>
-            </button>
-          )}
 
           <div className="mt-5 flex items-center gap-2 text-xs text-[#8a7f8e]">
             <ShieldCheck className="h-4 w-4 shrink-0 text-red-400" />
