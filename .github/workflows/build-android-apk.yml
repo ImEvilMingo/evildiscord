@@ -141,11 +141,25 @@ jobs:
           if to_add:
               marker = "</manifest>"
               manifest = manifest.replace(marker, "\n" + "\n".join(to_add) + "\n" + marker, 1)
-              with open(manifest_path, "w", encoding="utf-8") as f:
-                  f.write(manifest)
+
+          # Add evildiscord://auth deep link intent-filter so Chrome hands verified Google login back to the APK
+          if 'android:scheme="evildiscord"' not in manifest:
+              deep_link = (
+                  '            <intent-filter>\n'
+                  '                <action android:name="android.intent.action.VIEW" />\n'
+                  '                <category android:name="android.intent.category.DEFAULT" />\n'
+                  '                <category android:name="android.intent.category.BROWSABLE" />\n'
+                  '                <data android:scheme="evildiscord" android:host="auth" />\n'
+                  '            </intent-filter>\n'
+                  '        </activity>'
+              )
+              manifest = manifest.replace("        </activity>", deep_link, 1)
+
+          with open(manifest_path, "w", encoding="utf-8") as f:
+              f.write(manifest)
           print("Updated AndroidManifest.xml")
 
-          # Patch MainActivity.java so WebRTC audio/mic works while preserving Capacitor file uploads (pfp/ringtone)
+          # Patch MainActivity.java so WebRTC audio/mic works, Chrome opens cleanly for Google login, and evildiscord://auth hands login straight back
           java_files = glob.glob("android/app/src/main/java/**/MainActivity.java", recursive=True)
           if java_files:
               main_path = java_files[0]
@@ -156,10 +170,13 @@ jobs:
                   pkg_line,
                   "",
                   "import android.Manifest;",
+                  "import android.content.Intent;",
                   "import android.content.pm.PackageManager;",
+                  "import android.net.Uri;",
                   "import android.os.Build;",
                   "import android.os.Bundle;",
                   "import android.os.Message;",
+                  "import android.webkit.JavascriptInterface;",
                   "import android.webkit.PermissionRequest;",
                   "import android.webkit.WebSettings;",
                   "import android.webkit.WebView;",
@@ -169,14 +186,66 @@ jobs:
                   "import com.getcapacitor.BridgeWebChromeClient;",
                   "import java.util.ArrayList;",
                   "import java.util.List;",
+                  "import org.json.JSONObject;",
                   "",
                   "public class MainActivity extends BridgeActivity {",
                   "    private static final int PERM_REQUEST_CODE = 4242;",
+                  "    private volatile String pendingAuthUrl = null;",
+                  "",
+                  "    public class EvilAndroidBridge {",
+                  "        @JavascriptInterface",
+                  "        public void openInBrowser(final String url) {",
+                  "            if (url == null || !url.startsWith(\"https://evil-discord.ai.studio\")) return;",
+                  "            runOnUiThread(() -> {",
+                  "                try {",
+                  "                    Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));",
+                  "                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);",
+                  "                    startActivity(intent);",
+                  "                } catch (Exception ignored) {}",
+                  "            });",
+                  "        }",
+                  "",
+                  "        @JavascriptInterface",
+                  "        public String consumePendingAuthUrl() {",
+                  "            String val = pendingAuthUrl;",
+                  "            pendingAuthUrl = null;",
+                  "            return val != null ? val : \"\";",
+                  "        }",
+                  "    }",
                   "",
                   "    @Override",
                   "    protected void onCreate(Bundle savedInstanceState) {",
                   "        super.onCreate(savedInstanceState);",
+                  "        captureAuthIntent(getIntent());",
                   "        requestAppPermissions();",
+                  "    }",
+                  "",
+                  "    @Override",
+                  "    protected void onNewIntent(Intent intent) {",
+                  "        super.onNewIntent(intent);",
+                  "        setIntent(intent);",
+                  "        captureAuthIntent(intent);",
+                  "        dispatchPendingAuthUrl();",
+                  "    }",
+                  "",
+                  "    private void captureAuthIntent(Intent intent) {",
+                  "        if (intent == null || intent.getData() == null) return;",
+                  "        Uri data = intent.getData();",
+                  "        if (\"evildiscord\".equals(data.getScheme()) && \"auth\".equals(data.getHost())) {",
+                  "            pendingAuthUrl = data.toString();",
+                  "        }",
+                  "    }",
+                  "",
+                  "    private void dispatchPendingAuthUrl() {",
+                  "        final String url = pendingAuthUrl;",
+                  "        if (url == null || getBridge() == null || getBridge().getWebView() == null) return;",
+                  "        pendingAuthUrl = null;",
+                  "        final WebView webView = getBridge().getWebView();",
+                  "        final String quoted = JSONObject.quote(url);",
+                  "        runOnUiThread(() -> webView.evaluateJavascript(",
+                  "            \"window.dispatchEvent(new CustomEvent('evil-apk-auth', { detail: \" + quoted + \" }));\",",
+                  "            null",
+                  "        ));",
                   "    }",
                   "",
                   "    @Override",
@@ -187,10 +256,12 @@ jobs:
                   "            WebSettings settings = webView.getSettings();",
                   "            settings.setMediaPlaybackRequiresUserGesture(false);",
                   "            settings.setSupportMultipleWindows(true);",
+                  "            webView.removeJavascriptInterface(\"EvilAndroidBridge\");",
+                  "            webView.addJavascriptInterface(new EvilAndroidBridge(), \"EvilAndroidBridge\");",
                   "            webView.setWebChromeClient(new BridgeWebChromeClient(getBridge()) {",
                   "                @Override",
                   "                public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, Message resultMsg) {",
-                  "                    // Block pop-ups (such as Firebase Google Sign-In handler) from blanking the main WebView",
+                  "                    // Block pop-ups from blanking the main WebView",
                   "                    return false;",
                   "                }",
                   "",
@@ -199,6 +270,7 @@ jobs:
                   "                    runOnUiThread(() -> request.grant(request.getResources()));",
                   "                }",
                   "            });",
+                  "            dispatchPendingAuthUrl();",
                   "        }",
                   "    }",
                   "",

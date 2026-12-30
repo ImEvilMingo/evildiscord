@@ -1,9 +1,13 @@
 import {
   createUserWithEmailAndPassword,
+  getRedirectResult,
+  GoogleAuthProvider,
   onAuthStateChanged,
   sendEmailVerification,
+  signInWithCredential,
   signInWithEmailAndPassword,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
 } from 'firebase/auth';
 import {
@@ -39,6 +43,15 @@ import { ProfilePage } from './components/ProfilePage';
 import { ServerRail } from './components/ServerRail';
 import { type EmailAuthMode, SignInScreen } from './components/SignInScreen';
 import { VoiceRoomView } from './components/VoiceRoomView';
+import {
+  clearSavedGoogleOAuthToken,
+  consumeNativePendingAuthUrl,
+  encodeApkAuthToken,
+  isApkAuthMode,
+  loadSavedGoogleOAuthToken,
+  parseApkAuthToken,
+  saveGoogleOAuthToken,
+} from './lib/apkAuth';
 import {
   auth,
   db,
@@ -145,6 +158,11 @@ function EvilDiscordApp() {
   const [unverifiedEmail, setUnverifiedEmail] = useState<string | null>(null);
   const [verificationMessage, setVerificationMessage] = useState<string | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [apkAuthActive, setApkAuthActive] = useState<boolean>(() => isApkAuthMode());
+  const [apkEncodedToken, setApkEncodedToken] = useState<string | null>(() => {
+    const saved = loadSavedGoogleOAuthToken();
+    return saved ? encodeApkAuthToken(saved) : null;
+  });
 
   const [memberships, setMemberships] = useState<UserServerMembership[]>([]);
   const [activeView, setActiveView] = useState<ActiveView>({ kind: 'friends' });
@@ -407,13 +425,31 @@ function EvilDiscordApp() {
     void refreshAllServers();
   }, [isAppOwner, refreshAllServers]);
 
-  // --- Auth state ---
+  // --- Auth state + redirect result + APK deep link listener ---
   useEffect(() => {
+    getRedirectResult(auth)
+      .then((result) => {
+        if (!result) return;
+        const oauthCred = GoogleAuthProvider.credentialFromResult(result);
+        if (oauthCred?.idToken || oauthCred?.accessToken) {
+          const encoded = saveGoogleOAuthToken({
+            idToken: oauthCred.idToken,
+            accessToken: oauthCred.accessToken,
+          });
+          if (encoded) setApkEncodedToken(encoded);
+        }
+      })
+      .catch((err) => {
+        setAuthError(formatFriendlyAuthError(err));
+      });
+
     const unsub = onAuthStateChanged(auth, async (user) => {
       if (!user) {
         setProfile(null);
         setUnverifiedEmail(null);
         setVerificationMessage(null);
+        clearSavedGoogleOAuthToken();
+        setApkEncodedToken(null);
         setAuthReady(true);
         return;
       }
@@ -998,15 +1034,80 @@ function EvilDiscordApp() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [authReady, uid, activeServerId, activeChannelId, activeDmId, lastMsgId]);
 
-  const handleSignIn = async () => {
+  const handleSignIn = async (preferRedirect = false) => {
     setAuthError(null);
     setVerificationMessage(null);
+    if (preferRedirect) {
+      try {
+        await signInWithRedirect(auth, googleProvider);
+      } catch (err) {
+        setAuthError(formatFriendlyAuthError(err));
+      }
+      return;
+    }
     try {
-      await signInWithPopup(auth, googleProvider);
+      const result = await signInWithPopup(auth, googleProvider);
+      const oauthCred = GoogleAuthProvider.credentialFromResult(result);
+      if (oauthCred?.idToken || oauthCred?.accessToken) {
+        const encoded = saveGoogleOAuthToken({
+          idToken: oauthCred.idToken,
+          accessToken: oauthCred.accessToken,
+        });
+        if (encoded) setApkEncodedToken(encoded);
+      }
     } catch (err) {
+      const code = (err as { code?: string })?.code || '';
+      if (
+        code === 'auth/popup-blocked' ||
+        code === 'auth/operation-not-supported-in-this-environment'
+      ) {
+        try {
+          await signInWithRedirect(auth, googleProvider);
+          return;
+        } catch (redirectErr) {
+          setAuthError(formatFriendlyAuthError(redirectErr));
+          return;
+        }
+      }
       setAuthError(formatFriendlyAuthError(err));
     }
   };
+
+  const handleTokenAuth = useCallback(async (rawToken: string) => {
+    setAuthError(null);
+    setVerificationMessage(null);
+    const parsed = parseApkAuthToken(rawToken);
+    if (!parsed) {
+      setAuthError(
+        'That does not look like a valid EVIL discord Sign-In Token. Tap "Sign in with Google (in Chrome)" to get a fresh one.'
+      );
+      return;
+    }
+    try {
+      const cred = GoogleAuthProvider.credential(parsed.idToken, parsed.accessToken);
+      await signInWithCredential(auth, cred);
+    } catch {
+      setAuthError(
+        'That Sign-In Token expired or is invalid. Tap "Sign in with Google (in Chrome)" to grab a fresh one.'
+      );
+    }
+  }, []);
+
+  // Listen for evildiscord://auth#t=... deep links from Chrome into the Android APK
+  useEffect(() => {
+    const pending = consumeNativePendingAuthUrl();
+    if (pending) {
+      void handleTokenAuth(pending);
+    }
+    const onApkAuth = (evt: Event) => {
+      const detail = (evt as CustomEvent<string>).detail;
+      if (typeof detail === 'string' && detail) {
+        void handleTokenAuth(detail);
+      }
+    };
+    window.addEventListener('evil-apk-auth', onApkAuth);
+    return () => window.removeEventListener('evil-apk-auth', onApkAuth);
+  }, [handleTokenAuth]);
 
   const handleEmailAuth = async (mode: EmailAuthMode, email: string, password: string) => {
     setAuthError(null);
@@ -1909,19 +2010,29 @@ function EvilDiscordApp() {
     );
   }
 
-  if (!profile) {
-    return (
-      <SignInScreen
-        onSignIn={handleSignIn}
-        onEmailAuth={handleEmailAuth}
-        error={authError}
-        unverifiedEmail={unverifiedEmail}
-        verificationMessage={verificationMessage}
-        onResendVerification={handleResendVerification}
-        onCheckVerified={handleCheckVerified}
-        onSignOut={handleSignOutUnverified}
-      />
-    );
+  if (!profile || (apkAuthActive && !new URLSearchParams(window.location.search).has('web'))) {
+    if (apkAuthActive || !profile) {
+      return (
+        <SignInScreen
+          onSignIn={handleSignIn}
+          onEmailAuth={handleEmailAuth}
+          onTokenAuth={handleTokenAuth}
+          error={authError}
+          unverifiedEmail={unverifiedEmail}
+          verificationMessage={verificationMessage}
+          onResendVerification={handleResendVerification}
+          onCheckVerified={handleCheckVerified}
+          onSignOut={handleSignOutUnverified}
+          apkAuthMode={apkAuthActive}
+          apkEncodedToken={apkEncodedToken}
+          apkSignedInEmail={auth.currentUser?.email || null}
+          onContinueToWebApp={() => {
+            setApkAuthActive(false);
+            window.history.replaceState({}, '', window.location.pathname);
+          }}
+        />
+      );
+    }
   }
 
   const dmPeer = activeView.kind === 'dm' ? profilesMap[activeView.peerId] || null : null;
