@@ -1,6 +1,8 @@
 import {
   ArrowRight,
+  Check,
   CheckCircle2,
+  Copy,
   Eye,
   EyeOff,
   LogOut,
@@ -9,9 +11,11 @@ import {
   ShieldCheck,
   Smartphone,
 } from 'lucide-react';
-import { type FormEvent, useState } from 'react';
+import { type FormEvent, useEffect, useRef, useState } from 'react';
 import { BRAND_IMAGES } from '../lib/constants';
 import { isCapacitorNative } from '../lib/firebase';
+
+const PUBLISHED_WEB_URL = 'https://evil-discord.ai.studio';
 
 export type EmailAuthMode = 'signin' | 'signup';
 
@@ -42,16 +46,46 @@ export function SignInScreen({
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [copied, setCopied] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
+  const popupTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (popupTimerRef.current) window.clearTimeout(popupTimerRef.current);
+    };
+  }, []);
 
   const displayError = localError || error;
 
+  const handleCopyWebUrl = async () => {
+    try {
+      await navigator.clipboard.writeText(PUBLISHED_WEB_URL);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2200);
+    } catch {
+      setLocalError(`Copy this link and open it in Chrome: ${PUBLISHED_WEB_URL}`);
+    }
+  };
+
   const handleGoogleClick = async () => {
+    if (isNativeApp) {
+      setLocalError('Google blocks pop-up login inside the Android app WebView. Use Email & Password above, or copy the link to open in Chrome.');
+      return;
+    }
     setLocalError(null);
     setBusy(true);
+    if (popupTimerRef.current) window.clearTimeout(popupTimerRef.current);
+    popupTimerRef.current = window.setTimeout(() => {
+      setLocalError('If Google opened a blank page or did not return, close that tab and sign in with Email & Password above (or open evil-discord.ai.studio directly in Chrome).');
+    }, 8000);
     try {
       await onSignIn();
     } finally {
+      if (popupTimerRef.current) {
+        window.clearTimeout(popupTimerRef.current);
+        popupTimerRef.current = null;
+      }
       setBusy(false);
     }
   };
@@ -319,15 +353,26 @@ export function SignInScreen({
             <div className="h-px flex-1 bg-white/10" />
           </div>
 
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => void handleGoogleClick()}
-            className="flex w-full items-center justify-center gap-2 rounded-lg border border-white/15 bg-white/5 px-5 py-2.5 text-sm font-semibold text-white hover:bg-white/10 disabled:opacity-60 transition-colors cursor-pointer whitespace-nowrap"
-          >
-            <span>Continue with Google</span>
-            <ArrowRight className="h-4 w-4 shrink-0" />
-          </button>
+          {isNativeApp ? (
+            <button
+              type="button"
+              onClick={() => void handleCopyWebUrl()}
+              className="flex w-full items-center justify-center gap-2 rounded-lg border border-amber-400/35 bg-amber-500/15 px-5 py-2.5 text-sm font-semibold text-amber-100 hover:bg-amber-500/25 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              {copied ? <Check className="h-4 w-4 shrink-0" /> : <Copy className="h-4 w-4 shrink-0" />}
+              <span>{copied ? 'Copied! Open in Chrome for Google' : 'Copy Link for Google Login in Chrome'}</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void handleGoogleClick()}
+              className="flex w-full items-center justify-center gap-2 rounded-lg border border-white/15 bg-white/5 px-5 py-2.5 text-sm font-semibold text-white hover:bg-white/10 disabled:opacity-60 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <span>{busy ? 'Waiting for Google...' : 'Continue with Google'}</span>
+              <ArrowRight className="h-4 w-4 shrink-0" />
+            </button>
+          )}
 
           <div className="mt-5 flex items-center gap-2 text-xs text-[#8a7f8e]">
             <ShieldCheck className="h-4 w-4 shrink-0 text-red-400" />

@@ -10,6 +10,7 @@ export const db =
     : getFirestore(app);
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
+googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 export enum OperationType {
   CREATE = 'create',
@@ -93,7 +94,11 @@ export function isCapacitorNative(): boolean {
     return true;
   }
   const ua = navigator.userAgent || '';
-  return /; wv\)/i.test(ua) || (window.location.hostname === 'localhost' && /Android/i.test(ua));
+  return (
+    /; wv\)/i.test(ua) ||
+    (window.location.hostname === 'localhost' && /Android/i.test(ua)) ||
+    (/Android/i.test(ua) && /Version\/\d+\.\d+/i.test(ua) && /Chrome\//i.test(ua))
+  );
 }
 
 export function formatFriendlyAuthError(error: unknown): string {
