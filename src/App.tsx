@@ -320,7 +320,16 @@ function EvilDiscordApp() {
         playNotificationChime(opts.kind === 'test' || opts.kind === 'bot' ? 'mention' : opts.kind);
       }
 
-      if (opts.forceDesktop || document.hidden || opts.kind === 'friend' || opts.kind === 'call' || opts.kind === 'test') {
+      const isUnfocused = document.hidden || !document.hasFocus();
+      if (
+        opts.forceDesktop ||
+        isUnfocused ||
+        opts.kind === 'dm' ||
+        opts.kind === 'mention' ||
+        opts.kind === 'friend' ||
+        opts.kind === 'call' ||
+        opts.kind === 'test'
+      ) {
         showBrowserNotification({
           kind: opts.kind,
           title: styled.title,
@@ -602,7 +611,8 @@ function EvilDiscordApp() {
             if (curMs > prevMs && dm.lastMessagePreview) {
               const peerId = dm.participants.find((id) => id !== uid) || '';
               const peerName = profilesMapRef.current[peerId]?.displayName || 'Direct Message';
-              const isViewingThisDm = activeDmIdRef.current === dm.id && !document.hidden;
+              const isViewingThisDm =
+                activeDmIdRef.current === dm.id && !document.hidden && document.hasFocus();
               if (!isViewingThisDm && peerId) {
                 pushNotification({
                   kind: 'dm',
@@ -960,7 +970,7 @@ function EvilDiscordApp() {
               (myUsername && textLower.includes(`@${myUsername}`)) ||
               (myName && textLower.includes(`@${myName}`));
 
-            if (activeServerId && activeChannelId && (isMention || document.hidden)) {
+            if (activeServerId && activeChannelId && (isMention || document.hidden || !document.hasFocus())) {
               pushNotification({
                 kind: isMention ? 'mention' : 'dm',
                 title: isMention
